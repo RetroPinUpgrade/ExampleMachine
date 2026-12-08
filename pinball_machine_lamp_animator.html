@@ -1,0 +1,4494 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Pinball Machine & Lamp Animator</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  /* DESIGN TOKENS & MODERN DARK SLATE THEME */
+  :root {
+    --bg-canvas: #0b0f19;
+    --bg-surface: #111827;
+    --bg-elevated: #161f32;
+    --bg-input: #0d1322;
+    --bg-hover: #1e293b;
+    --border-subtle: rgba(148, 163, 184, 0.16);
+    --border-strong: rgba(148, 163, 184, 0.28);
+
+    --text-primary: #f1f5f9;
+    --text-secondary: #94a3b8;
+    --text-muted: #64748b;
+
+    --blue-500: #3b82f6;
+    --blue-400: #60a5fa;
+    --blue-soft: rgba(59, 130, 246, 0.14);
+    --blue-border: rgba(59, 130, 246, 0.35);
+
+    --emerald-500: #10b981;
+    --emerald-400: #34d399;
+    --emerald-soft: rgba(16, 185, 129, 0.14);
+    --emerald-border: rgba(16, 185, 129, 0.35);
+
+    --amber-500: #f59e0b;
+    --amber-400: #fbbf24;
+    --amber-soft: rgba(245, 158, 11, 0.14);
+    --amber-border: rgba(245, 158, 11, 0.35);
+
+    --rose-500: #f43f5e;
+    --rose-400: #fb7185;
+    --rose-soft: rgba(244, 63, 94, 0.14);
+    --rose-border: rgba(244, 63, 94, 0.35);
+
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 12px;
+    --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.25);
+    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.35);
+    --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.5);
+  }
+
+  /* GLOBAL LAYOUT & RESET */
+  * { box-sizing: border-box; }
+  body, html {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* CUSTOM SCROLLBARS */
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: var(--bg-canvas); }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.24);
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.4); }
+
+  #pb-tool-container {
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    width: 100%;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* HEADER */
+  .pb-header {
+    padding: 12px 24px;
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--border-subtle);
+    flex: 0 0 auto;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    box-shadow: var(--shadow-sm);
+    z-index: 50;
+  }
+  .pb-header-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .pb-header h3 {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: 1.05rem;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+  }
+  .project-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--blue-soft);
+    border: 1px solid var(--blue-border);
+    color: var(--blue-400);
+    font-size: 0.78rem;
+    font-weight: 600;
+    font-family: var(--font-mono);
+  }
+
+  /* BUTTONS */
+  button {
+    cursor: pointer;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+    padding: 9px 15px;
+    font-weight: 600;
+    font-size: 0.85rem;
+    font-family: var(--font-sans);
+    border-radius: var(--radius-sm);
+    transition: all 0.16s ease;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  button:hover {
+    background: var(--bg-hover);
+    border-color: rgba(148, 163, 184, 0.45);
+  }
+  button:active { transform: translateY(1px); }
+  button:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.35);
+  }
+  button.primary {
+    background: var(--blue-500);
+    border-color: var(--blue-500);
+    color: #fff;
+    box-shadow: 0 2px 10px rgba(59, 130, 246, 0.25);
+  }
+  button.primary:hover {
+    background: #2563eb;
+    border-color: #2563eb;
+  }
+  button.success {
+    background: var(--emerald-500);
+    border-color: var(--emerald-500);
+    color: #fff;
+    box-shadow: 0 2px 10px rgba(16, 185, 129, 0.22);
+  }
+  button.success:hover {
+    background: #059669;
+    border-color: #059669;
+  }
+  button.secondary {
+    background: rgba(30, 41, 59, 0.7);
+    border-color: var(--border-subtle);
+    color: var(--text-secondary);
+    padding: 7px 12px;
+    font-size: 0.8rem;
+  }
+  button.secondary:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+  }
+  button.confirm-btn {
+    background: var(--emerald-500);
+    border-color: var(--emerald-500);
+    color: #fff;
+    padding: 5px 12px;
+    font-size: 0.8rem;
+  }
+  button.confirm-btn:hover { background: #059669; }
+
+  /* DROPDOWN MENU */
+  .dropdown { position: relative; display: inline-block; }
+  .drop-btn {
+    background: var(--blue-500);
+    color: #fff;
+    padding: 8px 14px;
+    font-size: 0.84rem;
+    border: 1px solid var(--blue-500);
+    border-radius: var(--radius-sm);
+  }
+  .drop-btn:hover { background: #2563eb; border-color: #2563eb; }
+  .dropdown-content {
+    display: none;
+    position: absolute;
+    right: 0;
+    background: var(--bg-elevated);
+    min-width: 210px;
+    box-shadow: var(--shadow-lg);
+    z-index: 200;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    margin-top: 8px;
+    padding: 6px;
+    overflow: hidden;
+  }
+  .dropdown-content button {
+    color: var(--text-primary);
+    padding: 10px 12px;
+    display: flex;
+    justify-content: flex-start;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: none;
+    border-radius: var(--radius-sm);
+    font-weight: 500;
+  }
+  .dropdown-content button:hover {
+    background: var(--blue-soft);
+    color: var(--blue-400);
+  }
+  .show { display: block; }
+
+  /* PAGES */
+  .page-view {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 28px 24px;
+    display: flex;
+    flex-direction: column;
+  }
+  .hidden { display: none !important; }
+
+  /* LANDING PAGE (STEPS CHECKLIST) */
+  .landing-container {
+    max-width: 780px;
+    width: 100%;
+    margin: 8px auto 32px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    padding: 32px;
+    box-shadow: var(--shadow-md);
+  }
+  .landing-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 20px;
+    border-bottom: 1px solid var(--border-subtle);
+    padding-bottom: 20px;
+    margin-bottom: 24px;
+    flex-wrap: wrap;
+  }
+  .landing-title {
+    margin: 0 0 8px 0;
+    color: var(--text-primary);
+    font-size: 1.5rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .legend-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+    flex-wrap: wrap;
+  }
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .legend-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+  .legend-dot.green { background: var(--emerald-500); }
+  .legend-dot.amber { background: var(--amber-500); }
+  .legend-dot.blue { background: var(--blue-500); }
+
+  /* INLINE ACTIVE PROJECT EDITOR */
+  .active-proj-box {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 5px;
+    min-width: 220px;
+  }
+  .active-proj-label {
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+    text-transform: uppercase;
+  }
+  .inline-edit-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    max-width: 250px;
+  }
+  .inline-edit-input {
+    width: 100%;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    color: var(--blue-400);
+    font-size: 0.98rem;
+    font-weight: 700;
+    font-family: var(--font-mono);
+    padding: 7px 34px 7px 12px;
+    margin: 0;
+    border-radius: var(--radius-sm);
+    transition: all 0.16s ease;
+  }
+  .inline-edit-input:hover {
+    border-color: var(--blue-border);
+    background: var(--bg-elevated);
+  }
+  .inline-edit-input:focus {
+    outline: none;
+    border-color: var(--blue-500);
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.25);
+    color: var(--text-primary);
+  }
+  .inline-edit-icon {
+    position: absolute;
+    right: 10px;
+    color: var(--text-muted);
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+  }
+  .inline-edit-wrap:focus-within .inline-edit-icon { color: var(--blue-400); }
+
+  /* STEP CARDS */
+  .step-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-left: 4px solid var(--amber-500);
+    border-radius: var(--radius-md);
+    padding: 16px 20px;
+    margin-bottom: 14px;
+    transition: transform 0.14s ease, border-color 0.2s ease, background 0.15s ease;
+  }
+  .step-card:hover {
+    border-color: var(--border-strong);
+    border-left-color: var(--amber-400);
+  }
+  .step-card.complete {
+    border-left-color: var(--emerald-500);
+  }
+  .step-card.complete:hover {
+    border-left-color: var(--emerald-400);
+  }
+  .step-card.download-card {
+    border-left-color: var(--blue-500);
+    background: linear-gradient(90deg, rgba(59, 130, 246, 0.08) 0%, var(--bg-elevated) 45%);
+  }
+  .step-card.download-card:hover {
+    border-color: var(--blue-border);
+    border-left-color: var(--blue-400);
+    background: linear-gradient(90deg, rgba(59, 130, 246, 0.14) 0%, var(--bg-hover) 60%);
+  }
+
+  .step-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    cursor: pointer;
+  }
+  .step-title {
+    font-size: 1.02rem;
+    font-weight: 600;
+    color: var(--amber-400);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    transition: color 0.15s;
+  }
+  .step-card-header:hover .step-title { filter: brightness(1.12); }
+  .step-card.complete .step-title { color: var(--emerald-400); }
+  .step-card.download-card .step-title { color: var(--blue-400); }
+
+  .step-badge {
+    font-size: 0.74rem;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--amber-soft);
+    color: var(--amber-400);
+    border: 1px solid var(--amber-border);
+    white-space: nowrap;
+  }
+  .step-card.complete .step-badge {
+    background: var(--emerald-soft);
+    color: var(--emerald-400);
+    border-color: var(--emerald-border);
+  }
+  .step-card.download-card .step-badge {
+    background: var(--blue-soft);
+    color: var(--blue-400);
+    border-color: var(--blue-border);
+  }
+
+  .substep-list {
+    margin-top: 14px;
+    padding-left: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .substep-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 9px 14px;
+    background: rgba(11, 15, 25, 0.55);
+    border: 1px solid var(--border-subtle);
+    border-left: 3px solid var(--amber-500);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    color: var(--amber-400);
+    font-size: 0.9rem;
+    font-weight: 500;
+    transition: all 0.14s ease;
+  }
+  .substep-item:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    border-left-color: var(--amber-400);
+  }
+  .substep-item.complete {
+    border-left-color: var(--emerald-500);
+    color: var(--emerald-400);
+  }
+  .substep-item.complete:hover { border-left-color: var(--emerald-400); }
+  .substep-meta {
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+  }
+
+  /* DEFINITIONS PAGE */
+  .defs-container {
+    max-width: 1120px;
+    width: 100%;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .project-meta-bar {
+    display: flex;
+    gap: 18px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    padding: 16px 20px;
+    border-radius: var(--radius-lg);
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    box-shadow: var(--shadow-sm);
+  }
+  .meta-field { flex: 1; min-width: 220px; }
+  .meta-field label {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .def-subnav {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 16px;
+    background: var(--bg-surface);
+    padding: 6px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+  }
+  .def-subnav-btn {
+    flex: 1;
+    padding: 10px 14px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--text-secondary);
+    text-align: center;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 0.88rem;
+    border-radius: var(--radius-sm);
+    transition: all 0.15s ease;
+  }
+  .def-subnav-btn:hover { color: var(--text-primary); background: var(--bg-elevated); }
+  .def-subnav-btn.active {
+    background: var(--blue-500);
+    border-color: var(--blue-500);
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(59, 130, 246, 0.3);
+  }
+
+  .def-editor-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 440px;
+    box-shadow: var(--shadow-md);
+  }
+  .tab-group {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 14px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .tab-btn {
+    padding: 7px 12px;
+    background: var(--bg-elevated);
+    cursor: pointer;
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    font-weight: 600;
+    border-radius: var(--radius-sm);
+    user-select: none;
+    text-align: center;
+    transition: all 0.15s ease;
+  }
+  .tab-btn:hover { color: var(--text-primary); border-color: var(--border-strong); }
+  .tab-btn.active {
+    background: var(--blue-soft);
+    border-color: var(--blue-500);
+    color: var(--blue-400);
+  }
+
+  .big-code-box {
+    width: 100%;
+    flex: 1 1 auto;
+    min-height: 360px;
+    background: var(--bg-input);
+    color: var(--emerald-400);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.55;
+    padding: 14px 16px;
+    white-space: pre;
+    overflow: auto;
+    resize: vertical;
+  }
+  .big-code-box:focus {
+    outline: none;
+    border-color: var(--blue-500);
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2);
+  }
+
+  .input-list-container {
+    flex: 1 1 auto;
+    min-height: 360px;
+    max-height: 55vh;
+    overflow-y: auto;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 14px;
+  }
+  .input-row {
+    display: grid;
+    grid-template-columns: 280px 1fr;
+    gap: 12px;
+    margin-bottom: 8px;
+    align-items: center;
+  }
+  .input-label {
+    font-size: 0.82rem;
+    color: var(--text-primary);
+    text-align: right;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+  }
+  .input-label span { color: var(--text-muted); }
+  .input-row input {
+    margin-bottom: 0;
+    font-family: var(--font-mono);
+    text-transform: uppercase;
+  }
+
+  .matrix-grid-wrap {
+    overflow: auto;
+    flex: 1 1 auto;
+    max-height: 55vh;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 10px;
+  }
+  table.sw-matrix {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.82rem;
+  }
+  table.sw-matrix th, table.sw-matrix td {
+    border: 1px solid var(--border-subtle);
+    padding: 8px;
+    text-align: left;
+  }
+  table.sw-matrix th {
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-weight: 600;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+  }
+  table.sw-matrix input {
+    margin: 0;
+    padding: 6px 8px;
+    font-size: 0.85rem;
+    font-family: var(--font-mono);
+    text-transform: uppercase;
+  }
+
+  .def-footer-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border-subtle);
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  /* FORM ELEMENTS */
+  label {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 0.82rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+  select, input[type="text"], input[type="number"] {
+    width: 100%;
+    background: var(--bg-input);
+    border: 1px solid var(--border-strong);
+    color: var(--text-primary);
+    padding: 8px 11px;
+    margin-bottom: 10px;
+    border-radius: var(--radius-sm);
+    font-family: var(--font-sans);
+    font-size: 0.86rem;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  select:focus, input[type="text"]:focus, input[type="number"]:focus {
+    outline: none;
+    border-color: var(--blue-500);
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22);
+  }
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--blue-500);
+    cursor: pointer;
+    margin: 4px 0 10px;
+  }
+  input[type="checkbox"], input[type="radio"] {
+    accent-color: var(--blue-500);
+    cursor: pointer;
+  }
+
+  /* WORKSPACE (MAPPING & ANIMATION) */
+  .pb-workspace { display: flex; flex: 1 1 auto; overflow: hidden; height: 100%; }
+  .pb-sidebar {
+    width: 440px;
+    min-width: 380px;
+    background: var(--bg-surface);
+    border-right: 1px solid var(--border-subtle);
+    padding: 20px;
+    overflow-y: auto;
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .pb-sidebar h4 {
+    color: var(--text-primary);
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    border-bottom: 1px solid var(--border-subtle);
+    padding-bottom: 8px;
+    margin: 0 0 4px 0;
+    font-size: 0.85rem;
+  }
+  .pb-viewport {
+    flex: 1 1 auto;
+    overflow: auto;
+    background: radial-gradient(circle at top, #131b2e 0%, #070a12 100%);
+    position: relative;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 20px;
+  }
+  .pb-viewport canvas {
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-lg);
+  }
+
+  /* DROPZONE & CROP CONTROLS */
+  .upload-dropzone {
+    border: 2px dashed var(--blue-border);
+    background: var(--blue-soft);
+    border-radius: var(--radius-md);
+    padding: 22px 16px;
+    text-align: center;
+    cursor: pointer;
+    transition: all 0.16s ease;
+  }
+  .upload-dropzone:hover, .upload-dropzone.dragover {
+    background: rgba(59, 130, 246, 0.22);
+    border-color: var(--blue-400);
+  }
+  .crop-coords-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    background: var(--bg-elevated);
+    padding: 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+  }
+  .crop-coords-grid label { font-size: 0.76rem; margin-bottom: 3px; }
+  .crop-coords-grid input { margin-bottom: 0; padding: 6px 8px; font-size: 0.84rem; font-family: var(--font-mono); }
+
+  /* MAPPED LIST */
+  .mapped-list {
+    max-height: 210px;
+    overflow-y: auto;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--bg-input);
+    margin-bottom: 4px;
+  }
+  .mapped-item {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    font-size: 0.82rem;
+    font-family: var(--font-mono);
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    transition: background 0.12s;
+  }
+  .mapped-item:last-child { border-bottom: none; }
+  .mapped-item:hover { background: var(--bg-hover); }
+  .mapped-item.selected {
+    background: var(--blue-soft);
+    color: var(--text-primary);
+    border-left: 3px solid var(--blue-500);
+  }
+
+  /* PALETTE CONTROLS */
+  .panel-card {
+    background: var(--bg-elevated);
+    padding: 12px 14px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+  }
+  .palette-row { display: flex; gap: 10px; margin-bottom: 10px; align-items: center; flex-wrap: wrap; }
+  .color-swatch {
+    width: 30px;
+    height: 30px;
+    padding: 3px;
+    border-radius: var(--radius-sm);
+    border: 2px solid transparent;
+    background: var(--bg-input);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+  }
+  .color-swatch:hover { transform: scale(1.1); border-color: var(--border-strong); }
+  .color-swatch.active {
+    border-color: #fff;
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.55);
+    transform: scale(1.12);
+  }
+  .color-swatch svg {
+    width: 20px;
+    height: 20px;
+    display: block;
+    overflow: visible;
+  }
+
+  .size-btn {
+    padding: 5px 10px;
+    font-size: 0.78rem;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    cursor: pointer;
+    width: auto;
+    margin: 0;
+  }
+  .size-btn.active {
+    background: var(--blue-soft);
+    color: var(--blue-400);
+    border-color: var(--blue-500);
+  }
+
+  /* ANIMATIONS LIST */
+  .anim-list-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: -6px;
+  }
+  .anim-list {
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    min-height: 92px;
+    max-height: 190px;
+    overflow-y: auto;
+    background: var(--bg-input);
+  }
+  .anim-empty-state {
+    padding: 26px 14px;
+    text-align: center;
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    font-style: italic;
+  }
+  .anim-item {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    font-size: 0.85rem;
+    transition: background 0.12s;
+  }
+  .anim-item:last-child { border-bottom: none; }
+  .anim-item:hover { background: var(--bg-hover); }
+  .anim-item.active {
+    background: var(--blue-soft);
+    border-left: 3px solid var(--blue-500);
+    color: var(--text-primary);
+  }
+  .anim-item-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .anim-idx-pill {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(148, 163, 184, 0.14);
+    color: var(--text-secondary);
+  }
+  .anim-item.active .anim-idx-pill {
+    background: rgba(59, 130, 246, 0.25);
+    color: var(--blue-400);
+  }
+  .anim-del-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--text-muted);
+    padding: 5px;
+    border-radius: var(--radius-sm);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .anim-del-btn:hover {
+    background: var(--rose-soft);
+    border-color: var(--rose-border);
+    color: var(--rose-400);
+  }
+
+  /* STATUS & HELPERS */
+  .status-box {
+    background: var(--rose-soft);
+    border: 1px solid var(--rose-border);
+    padding: 12px 14px;
+    text-align: center;
+    border-radius: var(--radius-md);
+  }
+  .status-box.ready {
+    background: var(--emerald-soft);
+    border-color: var(--emerald-border);
+  }
+  #next-item-display {
+    font-size: 1.05rem;
+    color: var(--text-primary);
+    font-weight: 700;
+    font-family: var(--font-mono);
+    margin-top: 4px;
+  }
+  .define-step-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    padding: 6px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--amber-soft);
+    border: 1px solid var(--amber-border);
+    color: var(--amber-400);
+    font-family: var(--font-sans);
+    font-size: 0.86rem;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .define-step-link:hover {
+    background: rgba(245, 158, 11, 0.25);
+    color: #fde68a;
+    transform: translateY(-1px);
+  }
+
+  .mem-usage {
+    font-size: 0.78rem;
+    color: var(--blue-400);
+    font-family: var(--font-mono);
+    margin-top: -4px;
+    margin-bottom: 8px;
+  }
+  .algo-params-box {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    padding: 12px 14px;
+    border-radius: var(--radius-md);
+  }
+  .btn-row { display: flex; gap: 8px; }
+  .btn-row button { flex: 1; }
+
+  /* SINGLE-LINE STEPS CONTROL */
+  .steps-inline-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 8px 12px;
+  }
+  .steps-inline-row label {
+    margin: 0;
+    color: var(--text-primary);
+    font-weight: 600;
+    font-size: 0.84rem;
+    white-space: nowrap;
+  }
+  .steps-inline-row input[type="number"] {
+    width: 82px;
+    margin: 0;
+    padding: 5px 8px;
+    text-align: center;
+    font-family: var(--font-mono);
+    font-weight: 600;
+  }
+
+  /* CONTEXTUAL ANIMATION TOOL PALETTE */
+  .tool-palette-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .tool-palette-title {
+    font-size: 0.76rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--blue-400);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .tool-mode-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+  }
+  .tool-mode-btn {
+    padding: 7px 8px;
+    font-size: 0.78rem;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+  }
+  .tool-mode-btn.active {
+    background: var(--blue-soft);
+    border-color: var(--blue-500);
+    color: var(--blue-400);
+  }
+  .radar-widget-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 10px;
+  }
+  #radar-angle-canvas {
+    cursor: grab;
+    touch-action: none;
+    border-radius: 50%;
+  }
+  #radar-angle-canvas:active { cursor: grabbing; }
+  .radar-angle-readout {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+    font-size: 0.76rem;
+    font-family: var(--font-mono);
+    color: var(--text-secondary);
+  }
+  .tool-hint {
+    font-size: 0.76rem;
+    color: var(--text-muted);
+    line-height: 1.4;
+  }
+
+  /* MODAL */
+  .modal-backdrop {
+    position: fixed;
+    top: 0; left: 0; width: 100%; height: 100%;
+    background: rgba(5, 8, 16, 0.78);
+    backdrop-filter: blur(4px);
+    z-index: 999;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 24px;
+  }
+  .modal-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    padding: 24px;
+    max-width: 480px;
+    width: 100%;
+    box-shadow: var(--shadow-lg);
+  }
+
+  /* TOAST NOTIFICATION */
+  #toast-container {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    z-index: 1200;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+  }
+  .toast-msg {
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--blue-border);
+    border-left: 4px solid var(--blue-500);
+    padding: 12px 16px;
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-lg);
+    font-size: 0.85rem;
+    max-width: 360px;
+    white-space: pre-line;
+    animation: toastIn 0.2s ease-out;
+  }
+  .toast-msg.success { border-color: var(--emerald-border); border-left-color: var(--emerald-500); }
+  .toast-msg.error { border-color: var(--rose-border); border-left-color: var(--rose-500); }
+  @keyframes toastIn {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* RESPONSIVE */
+  @media (max-width: 900px) {
+    .pb-workspace { flex-direction: column; overflow-y: auto; }
+    .pb-sidebar { width: 100%; min-width: 0; border-right: none; border-bottom: 1px solid var(--border-subtle); }
+    .input-row { grid-template-columns: 1fr; gap: 4px; }
+    .input-label { text-align: left; }
+  }
+</style>
+</head>
+<body>
+
+<div id="pb-tool-container">
+  
+  <!-- TOP HEADER -->
+  <div class="pb-header">
+    <div class="pb-header-left">
+      <button id="btn-list-steps" class="secondary hidden" onclick="app.navigate('landing')">&larr; List of Steps</button>
+      <h3>Pinball Machine &amp; Lamp Animator</h3>
+      <span id="header-project-badge" class="project-pill">MyPinball</span>
+    </div>
+    
+    <div class="dropdown">
+      <button onclick="app.toggleMenu()" class="drop-btn">Load / Save Project &#9662;</button>
+      <div id="session-dropdown" class="dropdown-content">
+        <button onclick="app.openSaveModal()">Save Project (.txt)</button>
+        <button onclick="document.getElementById('session-upload').click()">Load Project (.txt)</button>
+      </div>
+      <input type="file" id="session-upload" accept=".txt,.json" style="display:none" onchange="app.loadSession(this)">
+    </div>
+  </div>
+
+  <!-- PAGE 1: LANDING / LIST OF MAJOR STEPS -->
+  <div id="page-landing" class="page-view">
+    <div class="landing-container">
+      <div class="landing-header">
+        <div>
+          <h2 class="landing-title">RPU Definitions Workflow</h2>
+          <div class="legend-row">
+            <span class="legend-item"><span class="legend-dot green"></span>Green = Complete</span>
+            <span class="legend-item"><span class="legend-dot amber"></span>Amber = Incomplete</span>
+            <span class="legend-item"><span class="legend-dot blue"></span>Blue = Download</span>
+          </div>
+        </div>
+        <div class="active-proj-box">
+          <label class="active-proj-label" for="landing-proj-name-input">Active Project</label>
+          <div class="inline-edit-wrap">
+            <input type="text" id="landing-proj-name-input" class="inline-edit-input" value="MyPinball" aria-label="Rename Active Project" oninput="app.setProjectName(this.value)">
+            <span class="inline-edit-icon" title="Click to rename project">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <!-- STEP 1 -->
+      <div id="card-step-1" class="step-card">
+        <div class="step-card-header" onclick="app.navigate('defs', 'lamps')">
+          <span class="step-title">1) Create definitions for a machine</span>
+          <span id="badge-step-1" class="step-badge">Incomplete</span>
+        </div>
+        <div class="substep-list">
+          <div id="sub-1a" class="substep-item" onclick="app.navigate('defs', 'lamps')">
+            <span>a. Lamps</span>
+            <span id="meta-1a" class="substep-meta">0 defined</span>
+          </div>
+          <div id="sub-1b" class="substep-item" onclick="app.navigate('defs', 'switches')">
+            <span>b. Switches</span>
+            <span id="meta-1b" class="substep-meta">0 defined</span>
+          </div>
+          <div id="sub-1c" class="substep-item" onclick="app.navigate('defs', 'solenoids')">
+            <span>c. Solenoids</span>
+            <span id="meta-1c" class="substep-meta">0 defined</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- STEP 2 -->
+      <div id="card-step-2" class="step-card">
+        <div class="step-card-header" onclick="app.navigate('mapping', 'image')">
+          <span class="step-title">2) Map playfield</span>
+          <span id="badge-step-2" class="step-badge">Incomplete</span>
+        </div>
+        <div class="substep-list">
+          <div id="sub-2img" class="substep-item" onclick="app.navigate('mapping', 'image')">
+            <span>a. Upload &amp; Crop Playfield Image</span>
+            <span id="meta-2img" class="substep-meta">No image</span>
+          </div>
+          <div id="sub-2a" class="substep-item" onclick="app.navigate('mapping', 'lamps')">
+            <span>b. Lamps</span>
+            <span id="meta-2a" class="substep-meta">0 / 0 mapped</span>
+          </div>
+          <div id="sub-2b" class="substep-item" onclick="app.navigate('mapping', 'switches')">
+            <span>c. Switches</span>
+            <span id="meta-2b" class="substep-meta">0 / 0 mapped</span>
+          </div>
+          <div id="sub-2c" class="substep-item" onclick="app.navigate('mapping', 'solenoids')">
+            <span>d. Solenoids</span>
+            <span id="meta-2c" class="substep-meta">0 / 0 mapped</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- STEP 3 -->
+      <div id="card-step-3" class="step-card">
+        <div class="step-card-header" onclick="app.navigate('animation')">
+          <span class="step-title">3) Create animations</span>
+          <span id="badge-step-3" class="step-badge">Incomplete</span>
+        </div>
+      </div>
+
+      <!-- STEP 4 (ALWAYS BLUE) -->
+      <div id="card-step-4" class="step-card download-card">
+        <div class="step-card-header" onclick="app.downloadProjectH()">
+          <span class="step-title" id="title-step-4">4) Download MyPinball.h</span>
+          <span id="badge-step-4" class="step-badge">Download .h</span>
+        </div>
+      </div>
+
+      <!-- STEP 5 (ALWAYS BLUE) -->
+      <div id="card-step-5" class="step-card download-card">
+        <div class="step-card-header" onclick="app.downloadLampAnimationsH()">
+          <span class="step-title">5) Download LampAnimations.h</span>
+          <span id="badge-step-5" class="step-badge">Download .h</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PAGE 2: CREATE DEFINITIONS -->
+  <div id="page-defs" class="page-view hidden">
+    <div class="defs-container">
+      
+      <!-- PROJECT NAME & PLATFORM -->
+      <div class="project-meta-bar">
+        <div class="meta-field">
+          <label>Project Name:</label>
+          <input type="text" id="cfg-project-name" value="MyPinball" oninput="app.setProjectName(this.value)" style="margin-bottom:0; font-family:var(--font-mono);">
+        </div>
+        <div class="meta-field">
+          <label>Machine System / Architecture:</label>
+          <select id="cfg-system-type" onchange="app.setSystemType(this.value)" style="margin-bottom:0;">
+            <option value="bally_stern">Bally / Stern</option>
+            <option value="williams">Williams</option>
+          </select>
+        </div>
+        <div class="meta-field" style="flex:0 0 auto;">
+          <button class="secondary" onclick="document.getElementById('h-file-upload').click()">Upload .h File (Ingest All)</button>
+          <input type="file" id="h-file-upload" accept=".h,.txt,.ino,.cpp,.c" style="display:none" onchange="app.ingestHeaderFile(this)">
+        </div>
+      </div>
+
+      <!-- SUB-STEP SELECTOR -->
+      <div class="def-subnav">
+        <div id="subnav-lamps" class="def-subnav-btn active" onclick="app.setDefCategory('lamps')">1a. Lamps</div>
+        <div id="subnav-switches" class="def-subnav-btn" onclick="app.setDefCategory('switches')">1b. Switches</div>
+        <div id="subnav-solenoids" class="def-subnav-btn" onclick="app.setDefCategory('solenoids')">1c. Solenoids</div>
+      </div>
+
+      <!-- CATEGORY A: LAMPS -->
+      <div id="def-cat-lamps" class="def-editor-card">
+        <div class="tab-group" id="lamp-mode-tabs">
+          <div class="tab-btn active" id="tab-lamp-txt" onclick="app.setLampInputMode('txt')">Edit #defines</div>
+          <div class="tab-btn bally-only" id="tab-lamp-q" onclick="app.setLampInputMode('q')">Enter by Q#</div>
+          <div class="tab-btn bally-only" id="tab-lamp-conn" onclick="app.setLampInputMode('conn')">Enter by J-Pin</div>
+          <div class="tab-btn williams-only hidden" id="tab-lamp-w1" onclick="app.setLampInputMode('w1')">Enter 1-Based Indices</div>
+          <button class="secondary" style="margin-left:auto;" onclick="document.getElementById('h-file-upload').click()">Upload .h</button>
+          <button class="secondary" onclick="app.copyText('lamp-defs', this)">Copy</button>
+        </div>
+
+        <div id="lamp-mode-txt" style="display:flex; flex-direction:column; flex:1 1 auto;">
+          <textarea id="lamp-defs" class="big-code-box" placeholder="#define LAMP_SHOOT_AGAIN 0" oninput="app.parseLampDefines()"></textarea>
+        </div>
+
+        <div id="lamp-mode-q" class="hidden" style="display:flex; flex-direction:column; flex:1 1 auto;">
+          <div style="display:flex; gap:18px; margin-bottom:10px;">
+            <label style="display:inline-flex; align-items:center; gap:6px; margin:0; cursor:pointer;"><input type="radio" name="sortLampQ" value="Q" checked onchange="app.renderLampQList()"> Sort by Q#</label>
+            <label style="display:inline-flex; align-items:center; gap:6px; margin:0; cursor:pointer;"><input type="radio" name="sortLampQ" value="IDX" onchange="app.renderLampQList()"> Sort by Index (0-59)</label>
+          </div>
+          <div id="lamp-q-rows" class="input-list-container"></div>
+        </div>
+
+        <div id="lamp-mode-conn" class="hidden" style="display:flex; flex-direction:column; flex:1 1 auto;">
+          <div id="lamp-conn-rows" class="input-list-container"></div>
+        </div>
+
+        <div id="lamp-mode-w1" class="hidden" style="display:flex; flex-direction:column; flex:1 1 auto;">
+          <p style="font-size:0.82rem; color:var(--text-secondary); margin-top:0;">Enter 1-based lamp numbers (1–64). Subtract 1 is automatically applied for the #define index.</p>
+          <div id="lamp-w1-rows" class="input-list-container"></div>
+        </div>
+
+        <div class="def-footer-bar">
+          <button class="secondary" onclick="app.navigate('landing')">&larr; List of Steps</button>
+          <div style="display:flex; gap:10px;">
+            <button class="primary" onclick="app.setDefCategory('switches')">Go to Switch Defines &rarr;</button>
+            <button class="success" onclick="app.navigate('mapping', 'image')">Map Playfield &rarr;</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- CATEGORY B: SWITCHES -->
+      <div id="def-cat-switches" class="def-editor-card hidden">
+        <div class="tab-group">
+          <div class="tab-btn active" id="tab-sw-txt" onclick="app.setSwitchInputMode('txt')">Edit #defines</div>
+          <div class="tab-btn bally-only" id="tab-sw-idx" onclick="app.setSwitchInputMode('idx')">Enter by 0-Based Index</div>
+          <div class="tab-btn bally-only" id="tab-sw-matrix" onclick="app.setSwitchInputMode('matrix')">ST0-ST4 &times; I0-I7 Matrix</div>
+          <div class="tab-btn williams-only hidden" id="tab-sw-w1" onclick="app.setSwitchInputMode('w1')">Enter 1-Based Index</div>
+          <button class="secondary" style="margin-left:auto;" onclick="document.getElementById('h-file-upload').click()">Upload .h</button>
+          <button class="secondary" onclick="app.copyText('sw-defs', this)">Copy</button>
+        </div>
+
+        <div id="sw-mode-txt" style="display:flex; flex-direction:column; flex:1 1 auto;">
+          <textarea id="sw-defs" class="big-code-box" placeholder="#define SW_PLUMB_TILT 0" oninput="app.parseSwitchDefines()"></textarea>
+        </div>
+
+        <div id="sw-mode-idx" class="hidden" style="display:flex; flex-direction:column; flex:1 1 auto;">
+          <div id="sw-idx-rows" class="input-list-container"></div>
+        </div>
+
+        <div id="sw-mode-matrix" class="hidden" style="display:flex; flex-direction:column; flex:1 1 auto;">
+          <p style="font-size:0.82rem; color:var(--text-secondary); margin-top:0;">Switch index = (ST &times; 8) + I (ST0–ST4 columns, I0–I7 rows). Pressing <strong>Tab</strong> moves vertically down I0&ndash;I7 before advancing to the next strobe.</p>
+          <div id="sw-matrix-container" class="matrix-grid-wrap"></div>
+        </div>
+
+        <div id="sw-mode-w1" class="hidden" style="display:flex; flex-direction:column; flex:1 1 auto;">
+          <p style="font-size:0.82rem; color:var(--text-secondary); margin-top:0;">Enter 1-based switch numbers. Subtract 1 is automatically applied for the #define index.</p>
+          <div id="sw-w1-rows" class="input-list-container"></div>
+        </div>
+
+        <div class="def-footer-bar">
+          <button class="secondary" onclick="app.setDefCategory('lamps')">&larr; Back to Lamp Defines</button>
+          <div style="display:flex; gap:10px;">
+            <button class="primary" onclick="app.setDefCategory('solenoids')">Go to Solenoid Defines &rarr;</button>
+            <button class="success" onclick="app.navigate('mapping', 'image')">Map Playfield &rarr;</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- CATEGORY C: SOLENOIDS -->
+      <div id="def-cat-solenoids" class="def-editor-card hidden">
+        <div class="tab-group">
+          <div class="tab-btn active" id="tab-sol-txt" onclick="app.setSolInputMode('txt')">Edit #defines</div>
+          <div class="tab-btn bally-only" id="tab-sol-idx" onclick="app.setSolInputMode('idx')">Enter by 0-Based Index (U2)</div>
+          <div class="tab-btn bally-only" id="tab-sol-q" onclick="app.setSolInputMode('q')">Enter by Q#</div>
+          <div class="tab-btn bally-only" id="tab-sol-conn" onclick="app.setSolInputMode('conn')">Enter by J-Pin</div>
+          <div class="tab-btn williams-only hidden" id="tab-sol-w8l" onclick="app.setSolInputMode('w8l')">Enter by 8L1–8L22</div>
+          <button class="secondary" style="margin-left:auto;" onclick="document.getElementById('h-file-upload').click()">Upload .h</button>
+          <button class="secondary" onclick="app.copyText('sol-defs', this)">Copy</button>
+        </div>
+
+        <div id="sol-mode-txt" style="display:flex; flex-direction:column; flex:1 1 auto;">
+          <textarea id="sol-defs" class="big-code-box" placeholder="#define SOL_OUTHOLE 0" oninput="app.parseSolDefines()"></textarea>
+        </div>
+
+        <div id="sol-mode-idx" class="hidden" style="display:flex; flex-direction:column; flex:1 1 auto;">
+          <div id="sol-idx-rows" class="input-list-container"></div>
+        </div>
+
+        <div id="sol-mode-q" class="hidden" style="display:flex; flex-direction:column; flex:1 1 auto;">
+          <div id="sol-q-rows" class="input-list-container"></div>
+        </div>
+
+        <div id="sol-mode-conn" class="hidden" style="display:flex; flex-direction:column; flex:1 1 auto;">
+          <div id="sol-conn-rows" class="input-list-container"></div>
+        </div>
+
+        <div id="sol-mode-w8l" class="hidden" style="display:flex; flex-direction:column; flex:1 1 auto;">
+          <p style="font-size:0.82rem; color:var(--text-secondary); margin-top:0;">8L1 through 8L22 (Define index = L# - 1)</p>
+          <div id="sol-w8l-rows" class="input-list-container"></div>
+        </div>
+
+        <div class="def-footer-bar">
+          <button class="secondary" onclick="app.setDefCategory('switches')">&larr; Back to Switch Defines</button>
+          <div style="display:flex; gap:10px;">
+            <button class="success" onclick="app.navigate('mapping', 'image')">Map Playfield &rarr;</button>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- PAGE 3: MAP PLAYFIELD (SUB-STEPS: 2a IMAGE & CROP, 2b LAMPS, 2c SWITCHES, 2d SOLENOIDS) -->
+  <div id="page-mapping" class="pb-workspace hidden">
+    <div class="pb-sidebar">
+      <h4>2. Map Playfield</h4>
+
+      <!-- SUB-STEP TABS -->
+      <div class="tab-group" style="margin-bottom:0;">
+        <div class="tab-btn active" id="map-tab-image" onclick="app.setMapCategory('image')">2a. Image &amp; Crop</div>
+        <div class="tab-btn" id="map-tab-lamps" onclick="app.setMapCategory('lamps')">2b. Lamps</div>
+        <div class="tab-btn" id="map-tab-switches" onclick="app.setMapCategory('switches')">2c. Switches</div>
+        <div class="tab-btn" id="map-tab-solenoids" onclick="app.setMapCategory('solenoids')">2d. Solenoids</div>
+      </div>
+
+      <!-- SUB-STEP 2A PANEL: UPLOAD & CROP PLAYFIELD IMAGE -->
+      <div id="map-panel-image" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="upload-dropzone" id="img-dropzone" onclick="document.getElementById('img-upload').click()">
+          <div style="font-size:0.95rem; font-weight:700; color:var(--blue-400); margin-bottom:4px;">+ Choose Playfield Image</div>
+          <div style="font-size:0.78rem; color:var(--text-secondary);">Click to browse or drag &amp; drop PNG / JPG / WebP</div>
+          <input type="file" id="img-upload" accept="image/*" style="display:none" onchange="app.handleImageUpload(this)">
+        </div>
+
+        <div id="img-status-text" style="font-size:0.8rem; color:var(--amber-400); background:var(--bg-elevated); padding:10px 12px; border:1px solid var(--border-subtle); border-radius:var(--radius-sm);">
+          No image uploaded yet. Upload an image above to crop and map.
+        </div>
+
+        <div id="crop-controls-box" class="hidden" style="display:flex; flex-direction:column; gap:10px;">
+          <div style="font-size:0.8rem; color:var(--text-secondary); line-height:1.45;">
+            <strong style="color:var(--text-primary);">Crop Playfield:</strong> Drag on the image to draw a crop box, drag inside the box to move it, or drag the corners to resize.
+          </div>
+
+          <div class="crop-coords-grid">
+            <div>
+              <label>Left (X):</label>
+              <input type="number" id="crop-x" min="0" oninput="app.onCropInputChange()">
+            </div>
+            <div>
+              <label>Top (Y):</label>
+              <input type="number" id="crop-y" min="0" oninput="app.onCropInputChange()">
+            </div>
+            <div>
+              <label>Width:</label>
+              <input type="number" id="crop-w" min="10" oninput="app.onCropInputChange()">
+            </div>
+            <div>
+              <label>Height:</label>
+              <input type="number" id="crop-h" min="10" oninput="app.onCropInputChange()">
+            </div>
+          </div>
+
+          <div class="btn-row">
+            <button class="success" onclick="app.applyCrop()">Apply Crop</button>
+            <button class="secondary" onclick="app.resetCropSelection()">Full Image</button>
+          </div>
+          <button id="btn-revert-raw" class="secondary hidden" onclick="app.revertToRawImage()">Revert to Uncropped Original</button>
+        </div>
+
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer;"><input type="checkbox" id="chk-fit-width-img" checked onchange="app.toggleFit(this.checked)"> Fit Image to Window Width</label>
+
+        <div style="margin-top:auto; display:flex; flex-direction:column; gap:8px; padding-top:12px; border-top:1px solid var(--border-subtle);">
+          <button class="primary" onclick="app.setMapCategory('lamps')">Proceed to 2b. Map Lamps &rarr;</button>
+          <button class="secondary" onclick="app.navigate('defs', 'lamps')">&lt; Edit Machine Definitions</button>
+        </div>
+      </div>
+
+      <!-- SUB-STEP 2B/2C/2D PANEL: ITEM MAPPING -->
+      <div id="map-panel-items" class="hidden" style="display:flex; flex-direction:column; gap:12px; flex:1 1 auto;">
+        <div class="status-box" id="mapping-status-box">
+          <div style="font-size:0.74rem; font-weight:600; letter-spacing:0.05em; color:var(--text-secondary);" id="status-label">CLICK NEXT:</div>
+          <div id="next-item-display">...</div>
+        </div>
+
+        <label id="mapped-list-label" style="margin-bottom:-6px;">Mapped Items (Click to Edit):</label>
+        <div class="mapped-list" id="mapped-list"></div>
+
+        <div class="panel-card">
+          <label>Marker Properties</label>
+          <div class="palette-row" id="color-palette"></div>
+          <div class="palette-row" id="size-palette">
+            <button class="size-btn" onclick="app.setItemSize('small')">Small</button>
+            <button class="size-btn active" onclick="app.setItemSize('medium')">Medium</button>
+            <button class="size-btn" onclick="app.setItemSize('large')">Large</button>
+            <button class="size-btn" onclick="app.setItemSize('xl')">XL</button>
+          </div>
+          
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
+             <span style="font-size:0.78rem; color:var(--text-muted);">Nudge: Arrow Keys</span>
+             <button class="confirm-btn hidden" id="btn-confirm-edit" onclick="app.confirmEdit()">&#10004; Done</button>
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button onclick="app.skipItem()">Skip / No Pos</button>
+          <button onclick="app.undoLastMap()">Undo Last</button>
+          <button id="btn-unmap-item" class="hidden" style="border-color:var(--rose-border); color:var(--rose-400);" onclick="app.unmapSelectedItem()">Unmap</button>
+        </div>
+
+        <label style="display:flex; align-items:center; gap:8px; margin:2px 0 0; cursor:pointer;"><input type="checkbox" id="chk-show-all-types" checked onchange="app.drawMap()"> Show other mapped types faintly</label>
+        <label style="display:flex; align-items:center; gap:8px; margin:0; cursor:pointer;"><input type="checkbox" id="chk-fit-width-map" onchange="app.toggleFit(this.checked)"> Fit Image to Window Width</label>
+
+        <div style="margin-top:auto; display:flex; flex-direction:column; gap:8px; padding-top:12px; border-top:1px solid var(--border-subtle);">
+          <button class="secondary" onclick="app.setMapCategory('image')">&larr; Back to 2a. Image &amp; Crop</button>
+          <button class="primary" onclick="app.navigate('animation')">Create Animations &rarr;</button>
+        </div>
+      </div>
+
+    </div>
+
+    <div class="pb-viewport">
+      <canvas id="pf-canvas-map"></canvas>
+    </div>
+  </div>
+
+  <!-- PAGE 4: CREATE ANIMATIONS -->
+  <div id="page-animation" class="pb-workspace hidden">
+    <div class="pb-sidebar">
+      <h4>3. Create Lamp Animations</h4>
+
+      <!-- SINGLE-LINE STEPS PER ANIMATION -->
+      <div class="steps-inline-row">
+        <label for="cfg-steps">Steps per animation:</label>
+        <input type="number" id="cfg-steps" value="24" min="1" max="255" oninput="app.onStepsChange(this.value)">
+      </div>
+
+      <!-- CREATE ANIMATION BUTTON (OPENS MODAL) -->
+      <button class="primary" style="width:100%;" onclick="app.openCreateAnimModal()">+ Create Animation</button>
+
+      <!-- SAVED ANIMATIONS LIST (ALWAYS VISIBLE) -->
+      <div class="anim-list-header">
+        <span id="anim-list-count">Saved Animations (0)</span>
+      </div>
+      <div class="anim-list" id="anim-list">
+        <div class="anim-empty-state">No animations created yet</div>
+      </div>
+
+      <!-- CONTEXTUAL TOOL PALETTE FOR SELECTED ANIMATION -->
+      <div id="anim-tool-palette" class="tool-palette-card hidden"></div>
+      
+      <h4>Playback &amp; Manual Frame Edit</h4>
+      <div class="btn-row">
+         <button onclick="app.stepFrame(-1)">&lt;</button>
+         <button onclick="app.togglePlay()" id="btn-play">Play</button>
+         <button onclick="app.stepFrame(1)">&gt;</button>
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <label id="frame-lbl" style="margin:0; font-family:var(--font-mono); color:var(--text-primary);">Frame: 0 / 23</label>
+      </div>
+      <input type="range" id="scrubber" min="0" max="23" value="0" oninput="app.scrub(this.value)">
+      <div id="anim-canvas-hint" style="font-size:0.78rem; color:var(--text-muted); margin-top:-6px;">Click lamps on playfield to toggle ON/OFF for the active frame.</div>
+
+      <label style="display:flex; align-items:center; gap:8px; cursor:pointer;"><input type="checkbox" id="chk-fit-width-anim" onchange="app.toggleFit(this.checked)"> Fit Image to Window Width</label>
+      
+      <div style="margin-top:auto; display:flex; flex-direction:column; gap:8px; padding-top:12px; border-top:1px solid var(--border-subtle);">
+        <button class="secondary" onclick="app.navigate('mapping', 'lamps')">&larr; Back to Map Playfield</button>
+        <button class="primary" onclick="app.downloadLampAnimationsH()">Download LampAnimations.h</button>
+      </div>
+    </div>
+
+    <div class="pb-viewport">
+      <canvas id="pf-canvas-anim"></canvas>
+    </div>
+  </div>
+
+  <!-- CREATE ANIMATION MODAL -->
+  <div id="modal-create-anim" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h3 style="margin-top:0; color:var(--text-primary); font-size:1.15rem;">Create Animation</h3>
+      <label for="modal-algo-select">Algorithm:</label>
+      <select id="modal-algo-select" onchange="app.updateCreateModalSuggestedName()">
+        <option value="radar">Radar Sweep</option>
+        <option value="centerOut">Center Out</option>
+        <option value="sideSide">Side to Side (Ping Pong)</option>
+        <option value="bottomTop">Bottom to Top</option>
+        <option value="rain">Rain</option>
+        <option value="blank">Blank (Manual)</option>
+      </select>
+      <label for="modal-anim-name">Animation Name:</label>
+      <input type="text" id="modal-anim-name" value="Radar Sweep 1">
+      <div class="btn-row" style="margin-top:18px;">
+        <button class="secondary" onclick="app.closeCreateAnimModal()">Cancel</button>
+        <button class="primary" onclick="app.confirmCreateAnimation()">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CONFIRM COPY FRAME TO ALL MODAL -->
+  <div id="modal-confirm-copy-all" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h3 style="margin-top:0; color:var(--amber-400); font-size:1.15rem;">Are You Sure?</h3>
+      <p id="confirm-copy-all-text" style="font-size:0.88rem; color:var(--text-secondary); line-height:1.5;">
+        Are you sure you want to copy Frame 0 to all frames? This will overwrite all other frames in this animation.
+      </p>
+      <div class="btn-row" style="margin-top:18px;">
+        <button class="secondary" onclick="app.closeConfirmCopyAllModal()">Cancel</button>
+        <button class="primary" onclick="app.confirmCopyFrameToAll()">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SAVE PROJECT MODAL (ALLOW RENAME) -->
+  <div id="modal-save" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h3 style="margin-top:0; color:var(--text-primary); font-size:1.15rem;">Save Project File</h3>
+      <label>File Name:</label>
+      <input type="text" id="save-filename-input" value="MyPinball.txt" style="font-family:var(--font-mono);">
+      <p style="font-size:0.82rem; color:var(--text-secondary); line-height:1.45;">Saves all definitions, playfield coordinates, cropped playfield image (MIME data URI), and lamp animations.</p>
+      <div class="btn-row" style="margin-top:18px;">
+        <button class="primary" onclick="app.confirmSaveSession()">Download .txt</button>
+        <button class="secondary" onclick="app.closeSaveModal()">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST NOTIFICATION CONTAINER -->
+  <div id="toast-container"></div>
+
+</div>
+
+<script>
+const app = {
+  // PROJECT METADATA
+  projectName: 'MyPinball',
+  systemType: 'bally_stern', // 'bally_stern' | 'williams'
+  downloadedProjectH: false,
+  downloadedAnimationsH: false,
+
+  // DATA MODELS
+  lampNames: {}, // id (0..63) -> name (without LAMP_ prefix)
+  swNames: {},   // id -> name (without SW_ prefix)
+  solNames: {},  // id -> name (without SOL_ prefix)
+
+  // MAPPED ITEMS: { id, name, x, y, color, size, skipped }
+  mapped: {
+    lamps: [],
+    switches: [],
+    solenoids: []
+  },
+
+  animations: [],
+  
+  // NAVIGATION & STATE
+  currentPage: 'landing', // 'landing' | 'defs' | 'mapping' | 'animation'
+  defCategory: 'lamps',   // 'lamps' | 'switches' | 'solenoids'
+  mapCategory: 'image',   // 'image' | 'lamps' | 'switches' | 'solenoids'
+  
+  currentMapIdx: { lamps: 0, switches: 0, solenoids: 0 },
+  selectedMapIdx: { lamps: 0, switches: 0, solenoids: 0 },
+  mapFlashInterval: null,
+  mapFlashOn: true,
+
+  // ANIMATION STATE
+  currentAnimIndex: -1,
+  currentFrame: 0,
+  isPlaying: false,
+  playInterval: null,
+  manualTool: 'click', // 'click' | 'box' | 'circle'
+  manualDrag: null,    // { mode, startX, startY, curX, curY, subtract }
+  radarDragHandle: null, // 'start' | 'stop' | null
+  radarPreviewInterval: null,
+  radarPreviewFlashOn: true,
+  
+  // VISUALS & CROP STATE
+  rawImg: null,       // Uncropped uploaded Image object
+  rawImgDataUrl: null,
+  img: null,          // Active (cropped) playfield Image object
+  imgDataUrl: null,   // Active (cropped) MIME data URL (e.g., data:image/png;base64,...)
+  imgMimeType: 'image/png',
+  imgFileName: '',
+  hasCustomImage: false,
+
+  // Interactive crop box (in rawImg pixel coordinates)
+  cropRect: { x: 0, y: 0, w: 0, h: 0 },
+  cropDragMode: null, // 'new' | 'move' | 'nw' | 'ne' | 'sw' | 'se'
+  cropDragStart: { x: 0, y: 0 },
+  cropOrigRect: { x: 0, y: 0, w: 0, h: 0 },
+
+  centerX: 0,
+  centerY: 0,
+  settingCenter: false,
+  
+  // CONSTANTS & BALLY/STERN HARDWARE TABLES
+  LAMP_Q_MAP: {
+    1:32, 2:36, 3:40, 4:28, 5:52, 6:56, 7:44, 8:12, 9:16, 10:20,
+    11:24, 12:4, 13:8, 14:0, 15:49, 16:48, 17:37, 18:53, 19:57, 20:30,
+    21:45, 22:21, 23:41, 24:33, 25:29, 26:25, 27:5, 28:9, 29:1, 30:54,
+    31:58, 32:26, 33:50, 34:17, 35:13, 36:2, 37:22, 38:6, 39:46, 40:42,
+    41:38, 42:34, 43:55, 44:10, 45:59, 46:39, 47:51, 48:18, 49:14, 50:7,
+    51:11, 52:43, 53:47, 54:15, 55:19, 56:35, 57:3, 58:31, 59:27, 60:23
+  },
+  LAMP_CONN_DEFS: [
+    {c:1, p:1, id:1}, {c:1, p:2, id:17}, {c:1, p:3, id:13}, {c:1, p:4, id:41},
+    {c:1, p:5, id:33}, {c:1, p:6, id:29}, {c:1, p:7, id:25}, {c:1, p:8, id:9},
+    {c:1, p:9, id:5}, {c:1, p:10, id:21}, {c:1, p:11, id:37}, {c:1, p:12, id:45},
+    {c:1, p:13, id:30}, {c:1, p:14, id:16}, {c:1, p:15, id:20}, {c:1, p:16, id:24},
+    {c:1, p:17, id:8}, {c:1, p:18, id:0}, {c:1, p:19, id:4}, {c:1, p:23, id:12},
+    {c:1, p:24, id:32}, {c:1, p:25, id:36}, {c:1, p:26, id:40}, {c:1, p:27, id:44},
+    {c:1, p:28, id:28},
+    {c:2, p:1, id:59}, {c:2, p:2, id:58}, {c:2, p:3, id:47}, {c:2, p:4, id:46},
+    {c:2, p:5, id:43}, {c:2, p:6, id:54}, {c:2, p:7, id:55}, {c:2, p:8, id:41},
+    {c:2, p:9, id:42}, {c:2, p:10, id:51}, {c:2, p:11, id:50}, {c:2, p:12, id:45},
+    {c:2, p:13, id:44}, {c:2, p:14, id:56}, {c:2, p:15, id:57}, {c:2, p:16, id:52},
+    {c:2, p:20, id:53}, {c:2, p:21, id:40}, {c:2, p:22, id:48}, {c:2, p:23, id:49},
+    {c:3, p:1, id:3}, {c:3, p:2, id:31}, {c:3, p:3, id:23}, {c:3, p:4, id:27},
+    {c:3, p:9, id:19}, {c:3, p:10, id:35}, {c:3, p:11, id:15}, {c:3, p:12, id:7},
+    {c:3, p:13, id:43}, {c:3, p:14, id:47}, {c:3, p:15, id:11}, {c:3, p:16, id:18},
+    {c:3, p:17, id:14}, {c:3, p:18, id:39}, {c:3, p:19, id:10}, {c:3, p:20, id:38},
+    {c:3, p:21, id:34}, {c:3, p:22, id:42}, {c:3, p:23, id:22}, {c:3, p:24, id:46},
+    {c:3, p:25, id:6}, {c:3, p:26, id:2}, {c:3, p:27, id:26}
+  ],
+  LAMP_ID_TO_Q: {},
+  LAMP_ID_TO_CONNS: {},
+
+  SOL_DEFS: [
+    { id: 0,  q: 2,  pins: ['J2:4', 'J1:3'] },
+    { id: 1,  q: 1,  pins: ['J2:9', 'J1:2'] },
+    { id: 2,  q: 5,  pins: ['J2:10'] },
+    { id: 3,  q: 6,  pins: ['J2:11'] },
+    { id: 4,  q: 7,  pins: ['J2:12'] },
+    { id: 5,  q: 3,  pins: ['J2:5', 'J3:4'] },
+    { id: 6,  q: 4,  pins: ['J1:5'] },
+    { id: 7,  q: 8,  pins: ['J5:10'] },
+    { id: 8,  q: 13, pins: ['J5:12'] },
+    { id: 9,  q: 14, pins: ['J5:11'] },
+    { id: 10, q: 9,  pins: ['J5:9'] },
+    { id: 11, q: 10, pins: ['J5:15'] },
+    { id: 12, q: 12, pins: ['J5:13'] },
+    { id: 13, q: 11, pins: ['J5:14'] },
+    { id: 14, q: 16, pins: ['J2:6', 'J3:7', 'J5:8'] }
+  ],
+  SOL_ID_TO_INFO: {},
+
+  CONST: {
+    STEPS: 24, 
+    BYTES: 8,
+    MAX_LAMPS: 64,
+    RAD_PCT: 0.01875, 
+    COLORS: {
+      yellow: 'rgba(255, 230, 0, 0.9)',
+      orange: 'rgba(255, 140, 0, 0.9)',
+      red: 'rgba(255, 30, 30, 0.9)',
+      blue: 'rgba(30, 120, 255, 0.9)',
+      green: 'rgba(0, 230, 60, 0.9)',
+      white: 'rgba(255, 255, 255, 0.9)',
+      off: 'rgba(40, 40, 40, 0.8)'
+    },
+    SIZES: {
+      small: 0.8,
+      medium: 1.0,
+      large: 1.25,
+      xl: 1.35
+    }
+  },
+
+  // --- TOAST NOTIFICATIONS (REPLACES alert()) ---
+  showToast: function(message, type = 'info') {
+    const container = document.getElementById('toast-container');
+    if (!container) return;
+    const toast = document.createElement('div');
+    toast.className = `toast-msg ${type}`;
+    toast.textContent = message;
+    container.appendChild(toast);
+    setTimeout(() => {
+      toast.style.opacity = '0';
+      toast.style.transition = 'opacity 0.25s ease';
+      setTimeout(() => toast.remove(), 260);
+    }, 3400);
+  },
+
+  // --- INITIALIZATION ---
+  initData: function() {
+    Object.keys(this.LAMP_Q_MAP).forEach(q => {
+      this.LAMP_ID_TO_Q[this.LAMP_Q_MAP[q]] = parseInt(q);
+    });
+    this.LAMP_CONN_DEFS.forEach(d => {
+      if (!this.LAMP_ID_TO_CONNS[d.id]) this.LAMP_ID_TO_CONNS[d.id] = [];
+      this.LAMP_ID_TO_CONNS[d.id].push(`J${d.c}:${d.p}`);
+    });
+    this.SOL_DEFS.forEach(s => {
+      this.SOL_ID_TO_INFO[s.id] = s;
+    });
+
+    document.getElementById('lamp-defs').value =
+`#define LAMP_SHOOT_AGAIN          0\n#define LAMP_BALL_SAVER_KICKER    1\n#define LAMP_CENTER_FIRE          2\n#define LAMP_CENTER_POWER         3`;
+
+    this.parseLampDefines();
+    this.parseSwitchDefines();
+    this.parseSolDefines();
+    this.renderPalette();
+    this.renderAnimList();
+    this.createPlaceholderImage();
+    this.setupDropzone();
+    this.refreshLandingStatus();
+
+    window.addEventListener('keydown', (e) => {
+      if (this.currentPage === 'mapping' && this.mapCategory !== 'image') {
+        if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)) {
+          e.preventDefault();
+          this.nudgeItem(e.key);
+        }
+      }
+    });
+  },
+
+  setupDropzone: function() {
+    const dz = document.getElementById('img-dropzone');
+    if (!dz) return;
+    dz.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dz.classList.add('dragover');
+    });
+    dz.addEventListener('dragleave', () => {
+      dz.classList.remove('dragover');
+    });
+    dz.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dz.classList.remove('dragover');
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+        this.loadImageFile(e.dataTransfer.files[0]);
+      }
+    });
+  },
+
+  createPlaceholderImage: function() {
+    const tmp = document.createElement('canvas');
+    tmp.width = 600;
+    tmp.height = 1100;
+    const tctx = tmp.getContext('2d');
+    tctx.fillStyle = '#111827';
+    tctx.fillRect(0, 0, tmp.width, tmp.height);
+    tctx.strokeStyle = '#334155';
+    tctx.lineWidth = 4;
+    tctx.strokeRect(12, 12, tmp.width - 24, tmp.height - 24);
+    tctx.fillStyle = '#94a3b8';
+    tctx.font = 'bold 20px Inter, sans-serif';
+    tctx.textAlign = 'center';
+    tctx.fillText('NO PLAYFIELD IMAGE UPLOADED', tmp.width / 2, tmp.height / 2 - 14);
+    tctx.fillStyle = '#64748b';
+    tctx.font = '14px Inter, sans-serif';
+    tctx.fillText('Use "2a. Image & Crop" on the left to upload your playfield', tmp.width / 2, tmp.height / 2 + 16);
+
+    const img = new Image();
+    img.onload = () => {
+      if (!this.hasCustomImage) {
+        this.img = img;
+        this.centerX = Math.floor(img.width / 2);
+        this.centerY = Math.floor(img.height / 2);
+        if (this.currentPage === 'mapping') {
+          this.setupMapCanvas();
+          this.drawMap();
+        }
+      }
+    };
+    img.src = tmp.toDataURL();
+  },
+
+  // --- NAVIGATION ---
+  navigate: function(page, subParam) {
+    if (this.isPlaying) this.togglePlay();
+    if (page !== 'mapping') this.stopMapFlash();
+
+    this.currentPage = page;
+    document.getElementById('page-landing').classList.add('hidden');
+    document.getElementById('page-defs').classList.add('hidden');
+    document.getElementById('page-mapping').classList.add('hidden');
+    document.getElementById('page-animation').classList.add('hidden');
+
+    const btnListSteps = document.getElementById('btn-list-steps');
+    if (page === 'landing') {
+      btnListSteps.classList.add('hidden');
+      document.getElementById('page-landing').classList.remove('hidden');
+      this.refreshLandingStatus();
+    } else {
+      btnListSteps.classList.remove('hidden');
+    }
+
+    if (page === 'defs') {
+      document.getElementById('page-defs').classList.remove('hidden');
+      this.setDefCategory(subParam || this.defCategory);
+    } else if (page === 'mapping') {
+      this.syncAllMappedArrays();
+      document.getElementById('page-mapping').classList.remove('hidden');
+      this.setMapCategory(subParam || this.mapCategory);
+    } else if (page === 'animation') {
+      this.syncAllMappedArrays();
+      document.getElementById('page-animation').classList.remove('hidden');
+      this.setupAnimCanvas();
+      this.renderAnimList();
+      this.renderAnimToolPalette();
+      this.drawAnim();
+    }
+  },
+
+  setProjectName: function(val) {
+    const clean = val.trim() || 'MyPinball';
+    this.projectName = clean;
+
+    const landingInput = document.getElementById('landing-proj-name-input');
+    if (landingInput && document.activeElement !== landingInput) {
+      landingInput.value = clean;
+    }
+    const cfgInput = document.getElementById('cfg-project-name');
+    if (cfgInput && document.activeElement !== cfgInput) {
+      cfgInput.value = clean;
+    }
+
+    document.getElementById('header-project-badge').innerText = clean;
+    document.getElementById('title-step-4').innerText = `4) Download ${clean}.h`;
+  },
+
+  setSystemType: function(sys) {
+    this.systemType = sys;
+    const isBally = (sys === 'bally_stern');
+    document.querySelectorAll('.bally-only').forEach(el => el.classList.toggle('hidden', !isBally));
+    document.querySelectorAll('.williams-only').forEach(el => el.classList.toggle('hidden', isBally));
+
+    this.setLampInputMode('txt');
+    this.setSwitchInputMode('txt');
+    this.setSolInputMode('txt');
+  },
+
+  // --- LANDING PAGE COMPLETION LOGIC ---
+  refreshLandingStatus: function() {
+    this.syncAllMappedArrays();
+    const landingInput = document.getElementById('landing-proj-name-input');
+    if (landingInput && document.activeElement !== landingInput) {
+      landingInput.value = this.projectName;
+    }
+    const cfgInput = document.getElementById('cfg-project-name');
+    if (cfgInput && document.activeElement !== cfgInput) {
+      cfgInput.value = this.projectName;
+    }
+    document.getElementById('header-project-badge').innerText = this.projectName;
+    document.getElementById('title-step-4').innerText = `4) Download ${this.projectName}.h`;
+
+    const lampCount = Object.keys(this.lampNames).length;
+    const swCount = Object.keys(this.swNames).length;
+    const solCount = Object.keys(this.solNames).length;
+
+    const done1a = lampCount > 0;
+    const done1b = swCount > 0;
+    const done1c = solCount > 0;
+    const done1 = done1a && done1b && done1c;
+
+    this.setSubstepState('sub-1a', done1a, 'meta-1a', `${lampCount} defined`);
+    this.setSubstepState('sub-1b', done1b, 'meta-1b', `${swCount} defined`);
+    this.setSubstepState('sub-1c', done1c, 'meta-1c', `${solCount} defined`);
+    this.setStepCardState('card-step-1', 'badge-step-1', done1);
+
+    const mappedLamps = this.mapped.lamps.filter(i => i.x !== 0 || i.y !== 0).length;
+    const mappedSw = this.mapped.switches.filter(i => i.x !== 0 || i.y !== 0).length;
+    const mappedSol = this.mapped.solenoids.filter(i => i.x !== 0 || i.y !== 0).length;
+
+    const done2img = this.hasCustomImage;
+    const done2a = lampCount > 0 && mappedLamps > 0;
+    const done2b = swCount > 0 && mappedSw > 0;
+    const done2c = solCount > 0 && mappedSol > 0;
+    const done2 = done2img && done2a && done2b && done2c;
+
+    const imgMeta = done2img && this.img ? `Ready (${this.img.width}x${this.img.height})` : 'No image';
+    this.setSubstepState('sub-2img', done2img, 'meta-2img', imgMeta);
+    this.setSubstepState('sub-2a', done2a, 'meta-2a', `${mappedLamps} / ${lampCount} mapped`);
+    this.setSubstepState('sub-2b', done2b, 'meta-2b', `${mappedSw} / ${swCount} mapped`);
+    this.setSubstepState('sub-2c', done2c, 'meta-2c', `${mappedSol} / ${solCount} mapped`);
+    this.setStepCardState('card-step-2', 'badge-step-2', done2);
+
+    const done3 = this.animations.length > 0;
+    this.setStepCardState('card-step-3', 'badge-step-3', done3, done3 ? `${this.animations.length} animation(s)` : 'Incomplete');
+
+    // Steps 4 and 5 are always blue utility download cards
+    document.getElementById('badge-step-4').innerText = 'Download .h';
+    document.getElementById('badge-step-5').innerText = 'Download .h';
+  },
+
+  setSubstepState: function(elId, isComplete, metaId, metaText) {
+    const el = document.getElementById(elId);
+    el.classList.toggle('complete', isComplete);
+    document.getElementById(metaId).innerText = metaText;
+  },
+
+  setStepCardState: function(cardId, badgeId, isComplete, customBadge) {
+    const card = document.getElementById(cardId);
+    const badge = document.getElementById(badgeId);
+    card.classList.toggle('complete', isComplete);
+    badge.innerText = customBadge || (isComplete ? 'Complete' : 'Incomplete');
+  },
+
+  // --- HEADER FILE INGESTION (.H) ---
+  ingestHeaderFile: function(input) {
+    if (!input.files[0]) return;
+    const file = input.files[0];
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const text = e.target.result;
+      const lines = text.split('\n');
+      const regex = /^\s*#define\s+([A-Za-z0-9_]+)\s+(\d+)/;
+
+      let foundLamps = 0, foundSw = 0, foundSol = 0;
+
+      lines.forEach(line => {
+        if (line.trim().startsWith('//')) return;
+        const m = line.match(regex);
+        if (!m) return;
+        const sym = m[1];
+        const val = parseInt(m[2], 10);
+        if (isNaN(val) || val < 0) return;
+
+        if (sym.startsWith('LAMP_') && val < this.CONST.MAX_LAMPS) {
+          this.lampNames[val] = sym.replace(/^LAMP_/, '');
+          foundLamps++;
+        } else if (sym.startsWith('SW_')) {
+          this.swNames[val] = sym.replace(/^SW_/, '');
+          foundSw++;
+        } else if (sym.startsWith('SOL_') || sym.startsWith('SOLCONT_')) {
+          this.solNames[val] = sym.replace(/^(SOL_|SOLCONT_)/, '');
+          foundSol++;
+        }
+      });
+
+      if (this.projectName === 'MyPinball' && file.name) {
+        const base = file.name.replace(/\.[^/.]+$/, '');
+        if (base) {
+          this.setProjectName(base);
+        }
+      }
+
+      this.generateLampDefinesFromModel();
+      this.generateSwitchDefinesFromModel();
+      this.generateSolDefinesFromModel();
+      this.syncAllMappedArrays();
+      this.refreshLandingStatus();
+      input.value = '';
+      this.showToast(`Ingested from ${file.name}:\n• ${foundLamps} Lamps\n• ${foundSw} Switches\n• ${foundSol} Solenoids`, 'success');
+    };
+    reader.readAsText(file);
+  },
+
+  // --- DEFINITIONS CATEGORY NAVIGATION ---
+  setDefCategory: function(cat) {
+    this.defCategory = cat;
+    ['lamps', 'switches', 'solenoids'].forEach(c => {
+      document.getElementById(`subnav-${c}`).classList.toggle('active', c === cat);
+      document.getElementById(`def-cat-${c}`).classList.toggle('hidden', c !== cat);
+    });
+  },
+
+  // --- 1A. LAMPS DEFINITIONS ---
+  setLampInputMode: function(mode) {
+    ['txt', 'q', 'conn', 'w1'].forEach(m => {
+      const tab = document.getElementById(`tab-lamp-${m}`);
+      const panel = document.getElementById(`lamp-mode-${m}`);
+      if (tab) tab.classList.toggle('active', m === mode);
+      if (panel) panel.classList.toggle('hidden', m !== mode);
+    });
+    if (mode === 'q') this.renderLampQList();
+    if (mode === 'conn') this.renderLampConnList();
+    if (mode === 'w1') this.renderLampW1List();
+    if (mode === 'txt') this.generateLampDefinesFromModel();
+  },
+
+  parseLampDefines: function() {
+    const text = document.getElementById('lamp-defs').value;
+    const newMap = {};
+    const regex = /^\s*#define\s+(\w+)\s+(\d+)/;
+    text.split('\n').forEach(line => {
+      if (line.trim().startsWith('//')) return;
+      const m = line.match(regex);
+      if (m) {
+        let name = m[1].replace(/^LAMP_/, '');
+        let val = parseInt(m[2], 10);
+        if (val >= 0 && val < this.CONST.MAX_LAMPS) newMap[val] = name;
+      }
+    });
+    this.lampNames = newMap;
+  },
+
+  generateLampDefinesFromModel: function() {
+    let out = '';
+    const ids = Object.keys(this.lampNames).map(Number).sort((a, b) => a - b);
+    ids.forEach(id => {
+      let clean = (this.lampNames[id] || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+      if (!clean) return;
+      if (!clean.startsWith('LAMP_')) clean = 'LAMP_' + clean;
+      const pad = ' '.repeat(Math.max(1, 30 - clean.length));
+      if (this.systemType === 'bally_stern') {
+        const q = this.LAMP_ID_TO_Q[id] !== undefined ? `Q${this.LAMP_ID_TO_Q[id]}` : 'N/A';
+        const conns = this.LAMP_ID_TO_CONNS[id] ? this.LAMP_ID_TO_CONNS[id].join(', ') : 'N/A';
+        out += `#define ${clean}${pad}${id}\t// ${q}, ${conns}\n`;
+      } else {
+        out += `#define ${clean}${pad}${id}\t// Lamp #${id + 1}\n`;
+      }
+    });
+    document.getElementById('lamp-defs').value = out;
+  },
+
+  renderLampQList: function() {
+    const container = document.getElementById('lamp-q-rows');
+    container.innerHTML = '';
+    const sortType = document.querySelector('input[name="sortLampQ"]:checked').value;
+    let qNums = Array.from({length: 60}, (_, i) => i + 1);
+    if (sortType === 'IDX') {
+      qNums.sort((a, b) => this.LAMP_Q_MAP[a] - this.LAMP_Q_MAP[b]);
+    }
+    qNums.forEach(q => {
+      const idx = this.LAMP_Q_MAP[q];
+      const conns = (this.LAMP_ID_TO_CONNS[idx] || ['??']).join(' & ');
+      const row = document.createElement('div');
+      row.className = 'input-row';
+      row.innerHTML = `<div class="input-label">Q${q} <span>(${conns} / Idx ${idx})</span></div>`;
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.placeholder = 'LAMP_NAME';
+      inp.value = this.lampNames[idx] || '';
+      inp.oninput = (e) => {
+        const v = e.target.value.replace(/ /g, '_').toUpperCase();
+        e.target.value = v;
+        if (v) this.lampNames[idx] = v.replace(/^LAMP_/, '');
+        else delete this.lampNames[idx];
+      };
+      row.appendChild(inp);
+      container.appendChild(row);
+    });
+  },
+
+  renderLampConnList: function() {
+    const container = document.getElementById('lamp-conn-rows');
+    container.innerHTML = '';
+    this.LAMP_CONN_DEFS.forEach(def => {
+      const idx = def.id;
+      const qNum = this.LAMP_ID_TO_Q[idx] || '?';
+      const allPins = (this.LAMP_ID_TO_CONNS[idx] || []).join(' / ');
+      const row = document.createElement('div');
+      row.className = 'input-row';
+      row.innerHTML = `<div class="input-label">J${def.c}:${def.p} <span>(Q${qNum} [${allPins}] / Idx ${idx})</span></div>`;
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.placeholder = 'LAMP_NAME';
+      inp.value = this.lampNames[idx] || '';
+      inp.dataset.lampIdx = idx;
+      inp.oninput = (e) => {
+        const v = e.target.value.replace(/ /g, '_').toUpperCase();
+        e.target.value = v;
+        if (v) this.lampNames[idx] = v.replace(/^LAMP_/, '');
+        else delete this.lampNames[idx];
+        container.querySelectorAll(`input[data-lamp-idx="${idx}"]`).forEach(other => {
+          if (other !== e.target) other.value = v;
+        });
+      };
+      row.appendChild(inp);
+      container.appendChild(row);
+    });
+  },
+
+  renderLampW1List: function() {
+    const container = document.getElementById('lamp-w1-rows');
+    container.innerHTML = '';
+    for (let oneBased = 1; oneBased <= 64; oneBased++) {
+      const idx = oneBased - 1;
+      const row = document.createElement('div');
+      row.className = 'input-row';
+      row.innerHTML = `<div class="input-label">Lamp #${oneBased} <span>(Define Idx ${idx})</span></div>`;
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.placeholder = 'LAMP_NAME';
+      inp.value = this.lampNames[idx] || '';
+      inp.oninput = (e) => {
+        const v = e.target.value.replace(/ /g, '_').toUpperCase();
+        e.target.value = v;
+        if (v) this.lampNames[idx] = v.replace(/^LAMP_/, '');
+        else delete this.lampNames[idx];
+      };
+      row.appendChild(inp);
+      container.appendChild(row);
+    }
+  },
+
+  // --- 1B. SWITCHES DEFINITIONS ---
+  setSwitchInputMode: function(mode) {
+    ['txt', 'idx', 'matrix', 'w1'].forEach(m => {
+      const tab = document.getElementById(`tab-sw-${m}`);
+      const panel = document.getElementById(`sw-mode-${m}`);
+      if (tab) tab.classList.toggle('active', m === mode);
+      if (panel) panel.classList.toggle('hidden', m !== mode);
+    });
+    if (mode === 'idx') this.renderSwIdxList();
+    if (mode === 'matrix') this.renderSwMatrix();
+    if (mode === 'w1') this.renderSwW1List();
+    if (mode === 'txt') this.generateSwitchDefinesFromModel();
+  },
+
+  parseSwitchDefines: function() {
+    const text = document.getElementById('sw-defs').value;
+    const newMap = {};
+    const regex = /^\s*#define\s+(\w+)\s+(\d+)/;
+    text.split('\n').forEach(line => {
+      if (line.trim().startsWith('//')) return;
+      const m = line.match(regex);
+      if (m) {
+        let name = m[1].replace(/^SW_/, '');
+        let val = parseInt(m[2], 10);
+        if (val >= 0) newMap[val] = name;
+      }
+    });
+    this.swNames = newMap;
+  },
+
+  generateSwitchDefinesFromModel: function() {
+    let out = '';
+    const ids = Object.keys(this.swNames).map(Number).sort((a, b) => a - b);
+    ids.forEach(id => {
+      let clean = (this.swNames[id] || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+      if (!clean) return;
+      if (!clean.startsWith('SW_')) clean = 'SW_' + clean;
+      const pad = ' '.repeat(Math.max(1, 30 - clean.length));
+      if (this.systemType === 'bally_stern' && id < 40) {
+        const st = Math.floor(id / 8);
+        const ret = id % 8;
+        out += `#define ${clean}${pad}${id}\t// ST${st}, I${ret}\n`;
+      } else if (this.systemType === 'williams') {
+        out += `#define ${clean}${pad}${id}\t// Switch #${id + 1}\n`;
+      } else {
+        out += `#define ${clean}${pad}${id}\n`;
+      }
+    });
+    document.getElementById('sw-defs').value = out;
+  },
+
+  renderSwIdxList: function() {
+    const container = document.getElementById('sw-idx-rows');
+    container.innerHTML = '';
+    const maxIdx = Math.max(47, ...Object.keys(this.swNames).map(Number));
+    for (let idx = 0; idx <= maxIdx; idx++) {
+      const st = Math.floor(idx / 8);
+      const ret = idx % 8;
+      const hint = idx < 40 ? `ST${st}, I${ret}` : 'Extra';
+      const row = document.createElement('div');
+      row.className = 'input-row';
+      row.innerHTML = `<div class="input-label">Switch ${idx} <span>(${hint})</span></div>`;
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.placeholder = 'SW_NAME';
+      inp.value = this.swNames[idx] || '';
+      inp.oninput = (e) => {
+        const v = e.target.value.replace(/ /g, '_').toUpperCase();
+        e.target.value = v;
+        if (v) this.swNames[idx] = v.replace(/^SW_/, '');
+        else delete this.swNames[idx];
+      };
+      row.appendChild(inp);
+      container.appendChild(row);
+    }
+  },
+
+  renderSwMatrix: function() {
+    const wrap = document.getElementById('sw-matrix-container');
+    let html = '<table class="sw-matrix"><thead><tr><th>Row \\ Col</th>';
+    for (let st = 0; st <= 4; st++) {
+      html += `<th>ST${st} (Col ${st})</th>`;
+    }
+    html += '</tr></thead><tbody>';
+
+    for (let i = 0; i <= 7; i++) {
+      html += `<tr><th>I${i} (Row ${i})</th>`;
+      for (let st = 0; st <= 4; st++) {
+        const idx = st * 8 + i;
+        const val = this.swNames[idx] || '';
+        html += `<td>
+          <div style="font-size:0.72rem; color:var(--text-muted); font-family:var(--font-mono); margin-bottom:3px;">Idx ${idx}</div>
+          <input type="text" data-sw-idx="${idx}" value="${val}" placeholder="SW_..." oninput="app.onSwMatrixInput(${idx}, this)" onkeydown="app.onSwMatrixKeyDown(${idx}, event)">
+        </td>`;
+      }
+      html += '</tr>';
+    }
+    html += '</tbody></table>';
+    wrap.innerHTML = html;
+  },
+
+  // Column-first Tab navigation: I0->I7 of ST0, then I0->I7 of ST1, ..., ST4 I7 (idx 0..39)
+  onSwMatrixKeyDown: function(idx, e) {
+    if (e.key !== 'Tab') return;
+    const nextIdx = e.shiftKey ? idx - 1 : idx + 1;
+    if (nextIdx >= 0 && nextIdx <= 39) {
+      e.preventDefault();
+      const target = document.querySelector(`#sw-matrix-container input[data-sw-idx="${nextIdx}"]`);
+      if (target) target.focus();
+    }
+  },
+
+  onSwMatrixInput: function(idx, el) {
+    const v = el.value.replace(/ /g, '_').toUpperCase();
+    el.value = v;
+    if (v) this.swNames[idx] = v.replace(/^SW_/, '');
+    else delete this.swNames[idx];
+  },
+
+  renderSwW1List: function() {
+    const container = document.getElementById('sw-w1-rows');
+    container.innerHTML = '';
+    const maxOne = Math.max(64, ...Object.keys(this.swNames).map(k => parseInt(k, 10) + 1));
+    for (let oneBased = 1; oneBased <= maxOne; oneBased++) {
+      const idx = oneBased - 1;
+      const row = document.createElement('div');
+      row.className = 'input-row';
+      row.innerHTML = `<div class="input-label">Switch #${oneBased} <span>(Define Idx ${idx})</span></div>`;
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.placeholder = 'SW_NAME';
+      inp.value = this.swNames[idx] || '';
+      inp.oninput = (e) => {
+        const v = e.target.value.replace(/ /g, '_').toUpperCase();
+        e.target.value = v;
+        if (v) this.swNames[idx] = v.replace(/^SW_/, '');
+        else delete this.swNames[idx];
+      };
+      row.appendChild(inp);
+      container.appendChild(row);
+    }
+  },
+
+  // --- 1C. SOLENOIDS DEFINITIONS ---
+  setSolInputMode: function(mode) {
+    ['txt', 'idx', 'q', 'conn', 'w8l'].forEach(m => {
+      const tab = document.getElementById(`tab-sol-${m}`);
+      const panel = document.getElementById(`sol-mode-${m}`);
+      if (tab) tab.classList.toggle('active', m === mode);
+      if (panel) panel.classList.toggle('hidden', m !== mode);
+    });
+    if (mode === 'idx') this.renderSolIdxList();
+    if (mode === 'q') this.renderSolQList();
+    if (mode === 'conn') this.renderSolConnList();
+    if (mode === 'w8l') this.renderSolW8LList();
+    if (mode === 'txt') this.generateSolDefinesFromModel();
+  },
+
+  parseSolDefines: function() {
+    const text = document.getElementById('sol-defs').value;
+    const newMap = {};
+    const regex = /^\s*#define\s+(\w+)\s+(\d+)/;
+    text.split('\n').forEach(line => {
+      if (line.trim().startsWith('//')) return;
+      const m = line.match(regex);
+      if (m) {
+        let name = m[1].replace(/^(SOL_|SOLCONT_)/, '');
+        let val = parseInt(m[2], 10);
+        if (val >= 0) newMap[val] = name;
+      }
+    });
+    this.solNames = newMap;
+  },
+
+  generateSolDefinesFromModel: function() {
+    let out = '';
+    const ids = Object.keys(this.solNames).map(Number).sort((a, b) => a - b);
+    ids.forEach(id => {
+      let clean = (this.solNames[id] || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+      if (!clean) return;
+      if (!clean.startsWith('SOL_') && !clean.startsWith('SOLCONT_')) clean = 'SOL_' + clean;
+      const pad = ' '.repeat(Math.max(1, 30 - clean.length));
+      if (this.systemType === 'bally_stern' && this.SOL_ID_TO_INFO[id]) {
+        const info = this.SOL_ID_TO_INFO[id];
+        out += `#define ${clean}${pad}${id}\t// Q${info.q}, ${info.pins.join(', ')}\n`;
+      } else if (this.systemType === 'williams' && id < 22) {
+        out += `#define ${clean}${pad}${id}\t// 8L${id + 1}\n`;
+      } else {
+        out += `#define ${clean}${pad}${id}\n`;
+      }
+    });
+    document.getElementById('sol-defs').value = out;
+  },
+
+  renderSolIdxList: function() {
+    const container = document.getElementById('sol-idx-rows');
+    container.innerHTML = '';
+    const maxIdx = Math.max(19, ...Object.keys(this.solNames).map(Number));
+    for (let idx = 0; idx <= maxIdx; idx++) {
+      const info = this.SOL_ID_TO_INFO[idx];
+      const meta = info ? `Q${info.q}, ${info.pins.join(', ')}` : 'Extra / Auxiliary';
+      const row = document.createElement('div');
+      row.className = 'input-row';
+      row.innerHTML = `<div class="input-label">Index ${idx} <span>(${meta})</span></div>`;
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.placeholder = 'SOL_NAME';
+      inp.value = this.solNames[idx] || '';
+      inp.oninput = (e) => {
+        const v = e.target.value.replace(/ /g, '_').toUpperCase();
+        e.target.value = v;
+        if (v) this.solNames[idx] = v.replace(/^(SOL_|SOLCONT_)/, '');
+        else delete this.solNames[idx];
+      };
+      row.appendChild(inp);
+      container.appendChild(row);
+    }
+  },
+
+  renderSolQList: function() {
+    const container = document.getElementById('sol-q-rows');
+    container.innerHTML = '';
+    const sorted = [...this.SOL_DEFS].sort((a, b) => a.q - b.q);
+    sorted.forEach(info => {
+      const row = document.createElement('div');
+      row.className = 'input-row';
+      row.innerHTML = `<div class="input-label">Q${info.q} <span>(${info.pins.join(', ')} / Idx ${info.id})</span></div>`;
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.placeholder = 'SOL_NAME';
+      inp.value = this.solNames[info.id] || '';
+      inp.oninput = (e) => {
+        const v = e.target.value.replace(/ /g, '_').toUpperCase();
+        e.target.value = v;
+        if (v) this.solNames[info.id] = v.replace(/^(SOL_|SOLCONT_)/, '');
+        else delete this.solNames[info.id];
+      };
+      row.appendChild(inp);
+      container.appendChild(row);
+    });
+  },
+
+  renderSolConnList: function() {
+    const container = document.getElementById('sol-conn-rows');
+    container.innerHTML = '';
+    this.SOL_DEFS.forEach(info => {
+      info.pins.forEach(pin => {
+        const row = document.createElement('div');
+        row.className = 'input-row';
+        row.innerHTML = `<div class="input-label">${pin} <span>(Q${info.q} / Idx ${info.id})</span></div>`;
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.placeholder = 'SOL_NAME';
+        inp.value = this.solNames[info.id] || '';
+        inp.dataset.solIdx = info.id;
+        inp.oninput = (e) => {
+          const v = e.target.value.replace(/ /g, '_').toUpperCase();
+          e.target.value = v;
+          if (v) this.solNames[info.id] = v.replace(/^(SOL_|SOLCONT_)/, '');
+          else delete this.solNames[info.id];
+          container.querySelectorAll(`input[data-sol-idx="${info.id}"]`).forEach(other => {
+            if (other !== e.target) other.value = v;
+          });
+        };
+        row.appendChild(inp);
+        container.appendChild(row);
+      });
+    });
+  },
+
+  renderSolW8LList: function() {
+    const container = document.getElementById('sol-w8l-rows');
+    container.innerHTML = '';
+    for (let lNum = 1; lNum <= 22; lNum++) {
+      const idx = lNum - 1;
+      const row = document.createElement('div');
+      row.className = 'input-row';
+      row.innerHTML = `<div class="input-label">8L${lNum} <span>(Define Idx ${idx})</span></div>`;
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.placeholder = 'SOL_NAME';
+      inp.value = this.solNames[idx] || '';
+      inp.oninput = (e) => {
+        const v = e.target.value.replace(/ /g, '_').toUpperCase();
+        e.target.value = v;
+        if (v) this.solNames[idx] = v.replace(/^(SOL_|SOLCONT_)/, '');
+        else delete this.solNames[idx];
+      };
+      row.appendChild(inp);
+      container.appendChild(row);
+    }
+  },
+
+  // --- SYNC DEFINITIONS TO MAPPED ITEMS ---
+  syncAllMappedArrays: function() {
+    this.syncCategoryArray('lamps', this.lampNames, 'LAMP_', 'yellow');
+    this.syncCategoryArray('switches', this.swNames, 'SW_', 'blue');
+    this.syncCategoryArray('solenoids', this.solNames, 'SOL_', 'red');
+  },
+
+  syncCategoryArray: function(cat, nameMap, prefix, defaultColor) {
+    const existingById = {};
+    this.mapped[cat].forEach(item => { existingById[item.id] = item; });
+
+    const ids = Object.keys(nameMap).map(Number).sort((a, b) => a - b);
+    const updated = [];
+    ids.forEach(id => {
+      let fullName = nameMap[id];
+      if (!fullName.startsWith(prefix) && !(prefix === 'SOL_' && fullName.startsWith('SOLCONT_'))) {
+        fullName = prefix + fullName;
+      }
+      if (existingById[id]) {
+        existingById[id].name = fullName;
+        updated.push(existingById[id]);
+      } else {
+        updated.push({
+          id: id,
+          name: fullName,
+          x: 0,
+          y: 0,
+          color: defaultColor,
+          size: 'medium',
+          skipped: false
+        });
+      }
+    });
+    this.mapped[cat] = updated;
+
+    const firstUnmapped = updated.findIndex(i => i.x === 0 && i.y === 0 && !i.skipped);
+    this.currentMapIdx[cat] = (firstUnmapped === -1) ? updated.length : firstUnmapped;
+    if (this.selectedMapIdx[cat] >= updated.length) {
+      this.selectedMapIdx[cat] = Math.max(0, updated.length - 1);
+    }
+  },
+
+  // --- PAGE 3: PLAYFIELD IMAGE UPLOAD, CROP & MAPPING ---
+  handleImageUpload: function(input) {
+    if (!input.files[0]) return;
+    this.loadImageFile(input.files[0]);
+    input.value = '';
+  },
+
+  loadImageFile: function(file) {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const dataUrl = e.target.result; // Standard MIME data URL: data:image/...;base64,...
+      const mimeMatch = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+      this.imgMimeType = mimeMatch ? mimeMatch[1] : 'image/png';
+      this.imgFileName = file.name || 'playfield.png';
+
+      const img = new Image();
+      img.onload = () => {
+        this.rawImg = img;
+        this.rawImgDataUrl = dataUrl;
+        this.img = img;
+        this.imgDataUrl = dataUrl;
+        this.hasCustomImage = true;
+
+        this.cropRect = { x: 0, y: 0, w: img.width, h: img.height };
+        this.centerX = Math.floor(img.width / 2);
+        this.centerY = Math.floor(img.height / 2);
+
+        this.updateCropInputsUI();
+        document.getElementById('crop-controls-box').classList.remove('hidden');
+        document.getElementById('btn-revert-raw').classList.add('hidden');
+        const statusEl = document.getElementById('img-status-text');
+        statusEl.innerText = `Loaded: ${this.imgFileName} (${img.width}x${img.height}, ${this.imgMimeType})`;
+        statusEl.style.color = 'var(--emerald-400)';
+
+        this.setupMapCanvas();
+        this.drawMap();
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  },
+
+  updateCropInputsUI: function() {
+    document.getElementById('crop-x').value = Math.round(this.cropRect.x);
+    document.getElementById('crop-y').value = Math.round(this.cropRect.y);
+    document.getElementById('crop-w').value = Math.round(this.cropRect.w);
+    document.getElementById('crop-h').value = Math.round(this.cropRect.h);
+  },
+
+  onCropInputChange: function() {
+    if (!this.rawImg) return;
+    const maxW = this.rawImg.width;
+    const maxH = this.rawImg.height;
+    let x = Math.max(0, Math.min(maxW - 10, parseInt(document.getElementById('crop-x').value, 10) || 0));
+    let y = Math.max(0, Math.min(maxH - 10, parseInt(document.getElementById('crop-y').value, 10) || 0));
+    let w = Math.max(10, Math.min(maxW - x, parseInt(document.getElementById('crop-w').value, 10) || maxW));
+    let h = Math.max(10, Math.min(maxH - y, parseInt(document.getElementById('crop-h').value, 10) || maxH));
+    this.cropRect = { x, y, w, h };
+    this.drawCropPreview();
+  },
+
+  resetCropSelection: function() {
+    if (!this.rawImg) return;
+    this.cropRect = { x: 0, y: 0, w: this.rawImg.width, h: this.rawImg.height };
+    this.updateCropInputsUI();
+    this.setupMapCanvas();
+    this.drawCropPreview();
+  },
+
+  applyCrop: function() {
+    if (!this.rawImg) return;
+    const { x, y, w, h } = this.cropRect;
+    if (w < 10 || h < 10) return;
+
+    const offCanvas = document.createElement('canvas');
+    offCanvas.width = Math.round(w);
+    offCanvas.height = Math.round(h);
+    const octx = offCanvas.getContext('2d');
+    octx.drawImage(this.rawImg, Math.round(x), Math.round(y), Math.round(w), Math.round(h), 0, 0, offCanvas.width, offCanvas.height);
+
+    // Export cropped image using MIME type (preserve JPEG if uploaded as JPEG, otherwise PNG)
+    const outMime = (this.imgMimeType === 'image/jpeg') ? 'image/jpeg' : 'image/png';
+    const croppedDataUrl = (outMime === 'image/jpeg')
+      ? offCanvas.toDataURL('image/jpeg', 0.92)
+      : offCanvas.toDataURL('image/png');
+
+    const croppedImg = new Image();
+    croppedImg.onload = () => {
+      this.img = croppedImg;
+      this.imgDataUrl = croppedDataUrl;
+      this.imgMimeType = outMime;
+      this.hasCustomImage = true;
+      this.centerX = Math.floor(croppedImg.width / 2);
+      this.centerY = Math.floor(croppedImg.height / 2);
+
+      document.getElementById('btn-revert-raw').classList.remove('hidden');
+      const statusEl = document.getElementById('img-status-text');
+      statusEl.innerText = `Cropped Active: ${croppedImg.width}x${croppedImg.height} (${outMime})`;
+      statusEl.style.color = 'var(--emerald-400)';
+
+      // Show the cropped result directly on canvas
+      const canvas = document.getElementById('pf-canvas-map');
+      canvas.width = croppedImg.width;
+      canvas.height = croppedImg.height;
+      const fit = document.getElementById('chk-fit-width-img').checked;
+      canvas.style.width = fit ? '100%' : 'auto';
+      canvas.style.height = fit ? 'auto' : '100%';
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(croppedImg, 0, 0);
+    };
+    croppedImg.src = croppedDataUrl;
+  },
+
+  revertToRawImage: function() {
+    if (!this.rawImg) return;
+    this.img = this.rawImg;
+    this.imgDataUrl = this.rawImgDataUrl;
+    this.cropRect = { x: 0, y: 0, w: this.rawImg.width, h: this.rawImg.height };
+    this.updateCropInputsUI();
+    document.getElementById('btn-revert-raw').classList.add('hidden');
+    document.getElementById('img-status-text').innerText = `Reverted to Original: ${this.rawImg.width}x${this.rawImg.height}`;
+    this.setupMapCanvas();
+    this.drawCropPreview();
+  },
+
+  setMapCategory: function(cat) {
+    this.mapCategory = cat;
+    ['image', 'lamps', 'switches', 'solenoids'].forEach(c => {
+      document.getElementById(`map-tab-${c}`).classList.toggle('active', c === cat);
+    });
+
+    const isImgTab = (cat === 'image');
+    document.getElementById('map-panel-image').classList.toggle('hidden', !isImgTab);
+    document.getElementById('map-panel-items').classList.toggle('hidden', isImgTab);
+
+    if (isImgTab) {
+      this.stopMapFlash();
+    } else {
+      this.renderPalette(cat);
+      const list = this.mapped[cat];
+      const curIdx = this.currentMapIdx[cat];
+      if (curIdx < list.length) {
+        this.selectItemForEdit(curIdx);
+      } else if (list.length > 0) {
+        this.selectItemForEdit(list.length - 1);
+      } else {
+        this.renderMappedList();
+        this.updateMapStatusUI();
+      }
+      this.startMapFlash();
+    }
+
+    this.setupMapCanvas();
+    this.drawMap();
+  },
+
+  startMapFlash: function() {
+    this.stopMapFlash();
+    this.mapFlashOn = true;
+    this.mapFlashInterval = setInterval(() => {
+      if (this.currentPage !== 'mapping' || this.mapCategory === 'image') {
+        this.stopMapFlash();
+        return;
+      }
+      const items = this.mapped[this.mapCategory];
+      const selIdx = this.selectedMapIdx[this.mapCategory];
+      const selItem = items && items[selIdx];
+      if (selItem && (selItem.x !== 0 || selItem.y !== 0)) {
+        this.mapFlashOn = !this.mapFlashOn;
+        this.drawMap();
+      }
+    }, 280);
+  },
+
+  stopMapFlash: function() {
+    if (this.mapFlashInterval) {
+      clearInterval(this.mapFlashInterval);
+      this.mapFlashInterval = null;
+    }
+    this.mapFlashOn = true;
+  },
+
+  setupMapCanvas: function() {
+    const canvas = document.getElementById('pf-canvas-map');
+    const targetImg = (this.mapCategory === 'image' && this.rawImg) ? this.rawImg : this.img;
+    if (!targetImg) return;
+
+    canvas.width = targetImg.width;
+    canvas.height = targetImg.height;
+    const fitId = (this.mapCategory === 'image') ? 'chk-fit-width-img' : 'chk-fit-width-map';
+    const fit = document.getElementById(fitId).checked;
+    canvas.style.width = fit ? '100%' : 'auto';
+    canvas.style.height = fit ? 'auto' : '100%';
+
+    if (this.mapCategory === 'image') {
+      canvas.onclick = null;
+      canvas.onmousedown = (e) => this.onCropMouseDown(e);
+      canvas.onmousemove = (e) => this.onCropMouseMove(e);
+      canvas.onmouseup = () => this.onCropMouseUp();
+      canvas.onmouseleave = () => this.onCropMouseUp();
+    } else {
+      canvas.onmousedown = null;
+      canvas.onmousemove = null;
+      canvas.onmouseup = null;
+      canvas.onmouseleave = null;
+      canvas.style.cursor = 'crosshair';
+      canvas.onclick = (e) => this.handleMapClick(e);
+    }
+  },
+
+  getCanvasCoords: function(canvas, e) {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY
+    };
+  },
+
+  getCropHandleAt: function(pt) {
+    const { x, y, w, h } = this.cropRect;
+    const canvas = document.getElementById('pf-canvas-map');
+    const tol = Math.max(14, canvas.width * 0.02);
+
+    const nearLeft = Math.abs(pt.x - x) <= tol;
+    const nearRight = Math.abs(pt.x - (x + w)) <= tol;
+    const nearTop = Math.abs(pt.y - y) <= tol;
+    const nearBottom = Math.abs(pt.y - (y + h)) <= tol;
+
+    if (nearLeft && nearTop) return 'nw';
+    if (nearRight && nearTop) return 'ne';
+    if (nearLeft && nearBottom) return 'sw';
+    if (nearRight && nearBottom) return 'se';
+    if (pt.x > x && pt.x < x + w && pt.y > y && pt.y < y + h) return 'move';
+    return 'new';
+  },
+
+  onCropMouseDown: function(e) {
+    if (!this.rawImg) return;
+    const canvas = document.getElementById('pf-canvas-map');
+    const pt = this.getCanvasCoords(canvas, e);
+    const mode = this.getCropHandleAt(pt);
+
+    this.cropDragMode = mode;
+    this.cropDragStart = pt;
+    this.cropOrigRect = { ...this.cropRect };
+
+    if (mode === 'new') {
+      this.cropRect = { x: pt.x, y: pt.y, w: 1, h: 1 };
+    }
+    this.drawCropPreview();
+  },
+
+  onCropMouseMove: function(e) {
+    if (!this.rawImg) return;
+    const canvas = document.getElementById('pf-canvas-map');
+    const pt = this.getCanvasCoords(canvas, e);
+
+    if (!this.cropDragMode) {
+      const hover = this.getCropHandleAt(pt);
+      if (hover === 'nw' || hover === 'se') canvas.style.cursor = 'nwse-resize';
+      else if (hover === 'ne' || hover === 'sw') canvas.style.cursor = 'nesw-resize';
+      else if (hover === 'move') canvas.style.cursor = 'move';
+      else canvas.style.cursor = 'crosshair';
+      return;
+    }
+
+    const maxW = this.rawImg.width;
+    const maxH = this.rawImg.height;
+    const dx = pt.x - this.cropDragStart.x;
+    const dy = pt.y - this.cropDragStart.y;
+    const orig = this.cropOrigRect;
+
+    if (this.cropDragMode === 'new') {
+      const x1 = Math.max(0, Math.min(this.cropDragStart.x, pt.x));
+      const y1 = Math.max(0, Math.min(this.cropDragStart.y, pt.y));
+      const x2 = Math.min(maxW, Math.max(this.cropDragStart.x, pt.x));
+      const y2 = Math.min(maxH, Math.max(this.cropDragStart.y, pt.y));
+      this.cropRect = { x: x1, y: y1, w: Math.max(10, x2 - x1), h: Math.max(10, y2 - y1) };
+    } else if (this.cropDragMode === 'move') {
+      const nx = Math.max(0, Math.min(maxW - orig.w, orig.x + dx));
+      const ny = Math.max(0, Math.min(maxH - orig.h, orig.y + dy));
+      this.cropRect = { x: nx, y: ny, w: orig.w, h: orig.h };
+    } else if (this.cropDragMode === 'se') {
+      this.cropRect.w = Math.max(10, Math.min(maxW - orig.x, orig.w + dx));
+      this.cropRect.h = Math.max(10, Math.min(maxH - orig.y, orig.h + dy));
+    } else if (this.cropDragMode === 'nw') {
+      const nx = Math.max(0, Math.min(orig.x + orig.w - 10, orig.x + dx));
+      const ny = Math.max(0, Math.min(orig.y + orig.h - 10, orig.y + dy));
+      this.cropRect = { x: nx, y: ny, w: (orig.x + orig.w) - nx, h: (orig.y + orig.h) - ny };
+    } else if (this.cropDragMode === 'ne') {
+      const ny = Math.max(0, Math.min(orig.y + orig.h - 10, orig.y + dy));
+      this.cropRect = {
+        x: orig.x,
+        y: ny,
+        w: Math.max(10, Math.min(maxW - orig.x, orig.w + dx)),
+        h: (orig.y + orig.h) - ny
+      };
+    } else if (this.cropDragMode === 'sw') {
+      const nx = Math.max(0, Math.min(orig.x + orig.w - 10, orig.x + dx));
+      this.cropRect = {
+        x: nx,
+        y: orig.y,
+        w: (orig.x + orig.w) - nx,
+        h: Math.max(10, Math.min(maxH - orig.y, orig.h + dy))
+      };
+    }
+
+    this.updateCropInputsUI();
+    this.drawCropPreview();
+  },
+
+  onCropMouseUp: function() {
+    this.cropDragMode = null;
+  },
+
+  drawCropPreview: function() {
+    const canvas = document.getElementById('pf-canvas-map');
+    const ctx = canvas.getContext('2d');
+    const baseImg = this.rawImg || this.img;
+    if (!ctx || !baseImg) return;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(baseImg, 0, 0);
+
+    if (!this.rawImg) return;
+
+    const { x, y, w, h } = this.cropRect;
+    // Darken region outside crop selection
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
+    ctx.fillRect(0, 0, canvas.width, y);
+    ctx.fillRect(0, y + h, canvas.width, canvas.height - (y + h));
+    ctx.fillRect(0, y, x, h);
+    ctx.fillRect(x + w, y, canvas.width - (x + w), h);
+
+    // Crop border
+    ctx.strokeStyle = '#10b981';
+    ctx.lineWidth = Math.max(2, canvas.width * 0.003);
+    ctx.strokeRect(x, y, w, h);
+
+    // Corner handles
+    const hs = Math.max(10, canvas.width * 0.014);
+    ctx.fillStyle = '#10b981';
+    [
+      [x, y],
+      [x + w, y],
+      [x, y + h],
+      [x + w, y + h]
+    ].forEach(([cx, cy]) => {
+      ctx.fillRect(cx - hs / 2, cy - hs / 2, hs, hs);
+    });
+  },
+
+  renderPalette: function(cat) {
+    const p = document.getElementById('color-palette');
+    if (!p) return;
+    p.innerHTML = '';
+    const shapeType = cat || (this.mapCategory !== 'image' ? this.mapCategory : 'lamps');
+    const colors = ['yellow', 'orange', 'red', 'blue', 'green', 'white'];
+
+    colors.forEach(c => {
+      const d = document.createElement('button');
+      d.type = 'button';
+      d.className = 'color-swatch';
+      d.title = c.charAt(0).toUpperCase() + c.slice(1);
+      const fill = this.CONST.COLORS[c];
+
+      let shapeSvg = '';
+      if (shapeType === 'switches') {
+        shapeSvg = `<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" fill="${fill}" stroke="#0b0f19" stroke-width="1.5"/></svg>`;
+      } else if (shapeType === 'solenoids') {
+        shapeSvg = `<svg viewBox="0 0 24 24"><polygon points="12,3 21,19 3,19" fill="${fill}" stroke="#0b0f19" stroke-width="1.5"/></svg>`;
+      } else {
+        shapeSvg = `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="${fill}" stroke="#0b0f19" stroke-width="1.5"/></svg>`;
+      }
+
+      d.innerHTML = shapeSvg;
+      d.onclick = () => this.setItemColor(c);
+      if (c === 'yellow') d.classList.add('active');
+      d.dataset.color = c;
+      p.appendChild(d);
+    });
+  },
+
+  updatePaletteUI: function(color, size) {
+    document.querySelectorAll('.color-swatch').forEach(s => {
+      s.classList.toggle('active', s.dataset.color === color);
+    });
+    document.querySelectorAll('.size-btn').forEach(b => {
+      b.classList.toggle('active', b.innerText.toLowerCase() === size);
+    });
+  },
+
+  setItemColor: function(c) {
+    const cat = this.mapCategory;
+    if (!this.mapped[cat]) return;
+    const idx = this.selectedMapIdx[cat];
+    if (!this.mapped[cat][idx]) return;
+    this.mapped[cat][idx].color = c;
+    this.updatePaletteUI(c, this.mapped[cat][idx].size);
+    this.drawMap();
+  },
+
+  setItemSize: function(s) {
+    const cat = this.mapCategory;
+    if (!this.mapped[cat]) return;
+    const idx = this.selectedMapIdx[cat];
+    if (!this.mapped[cat][idx]) return;
+    this.mapped[cat][idx].size = s;
+    this.updatePaletteUI(this.mapped[cat][idx].color, s);
+    this.drawMap();
+  },
+
+  nudgeItem: function(key) {
+    const cat = this.mapCategory;
+    if (!this.mapped[cat]) return;
+    const idx = this.selectedMapIdx[cat];
+    const item = this.mapped[cat][idx];
+    if (!item) return;
+    if (key === 'ArrowUp') item.y--;
+    if (key === 'ArrowDown') item.y++;
+    if (key === 'ArrowLeft') item.x--;
+    if (key === 'ArrowRight') item.x++;
+    this.renderMappedList();
+    this.drawMap();
+  },
+
+  renderMappedList: function() {
+    const cat = this.mapCategory;
+    if (!this.mapped[cat]) return;
+    const listEl = document.getElementById('mapped-list');
+    listEl.innerHTML = '';
+    const items = this.mapped[cat];
+    const selIdx = this.selectedMapIdx[cat];
+
+    items.forEach((item, idx) => {
+      const div = document.createElement('div');
+      div.className = `mapped-item ${idx === selIdx ? 'selected' : ''}`;
+      const posTxt = (item.x === 0 && item.y === 0) ? (item.skipped ? 'skipped' : 'unmapped') : `(${item.x},${item.y})`;
+      div.innerHTML = `<span>${item.id}: ${item.name}</span> <span style="color:var(--text-muted)">${posTxt}</span>`;
+      div.onclick = () => this.selectItemForEdit(idx);
+      listEl.appendChild(div);
+    });
+  },
+
+  selectItemForEdit: function(idx) {
+    const cat = this.mapCategory;
+    const items = this.mapped[cat];
+    if (!items || !items[idx]) return;
+
+    this.selectedMapIdx[cat] = idx;
+    const item = items[idx];
+    this.updatePaletteUI(item.color, item.size);
+
+    const curIdx = this.currentMapIdx[cat];
+    const isEditingOld = idx < curIdx;
+
+    if (isEditingOld) {
+      document.getElementById('btn-confirm-edit').classList.remove('hidden');
+    } else {
+      document.getElementById('btn-confirm-edit').classList.add('hidden');
+    }
+
+    this.updateMapStatusUI();
+    this.renderMappedList();
+    this.drawMap();
+  },
+
+  confirmEdit: function() {
+    const cat = this.mapCategory;
+    const curIdx = this.currentMapIdx[cat];
+    if (curIdx < this.mapped[cat].length) {
+      this.selectItemForEdit(curIdx);
+    } else {
+      document.getElementById('btn-confirm-edit').classList.add('hidden');
+      this.updateMapStatusUI();
+      this.drawMap();
+    }
+  },
+
+  updateMapStatusUI: function() {
+    const cat = this.mapCategory;
+    const items = this.mapped[cat];
+    if (!items) return;
+    const curIdx = this.currentMapIdx[cat];
+    const selIdx = this.selectedMapIdx[cat];
+    const box = document.getElementById('mapping-status-box');
+    const lbl = document.getElementById('status-label');
+    const disp = document.getElementById('next-item-display');
+    const unmapBtn = document.getElementById('btn-unmap-item');
+
+    const selItem = items[selIdx];
+    const isSelMapped = !!(selItem && (selItem.x !== 0 || selItem.y !== 0));
+    if (unmapBtn) {
+      unmapBtn.classList.toggle('hidden', !isSelMapped);
+    }
+
+    if (items.length === 0) {
+      lbl.innerText = `NO ${cat.toUpperCase()} DEFINED`;
+      disp.innerHTML = `<a href="#" class="define-step-link" onclick="event.preventDefault(); app.navigate('defs', '${cat}')">Define them in Step 1 first &rarr;</a>`;
+      disp.style.color = 'var(--amber-400)';
+      box.className = 'status-box';
+      return;
+    }
+
+    if (selIdx < curIdx && items[selIdx]) {
+      lbl.innerText = 'EDITING POSITION:';
+      disp.innerText = items[selIdx].name;
+      disp.style.color = '#38bdf8';
+      box.className = 'status-box';
+    } else if (curIdx < items.length) {
+      lbl.innerText = 'CLICK NEXT ON PLAYFIELD:';
+      disp.innerText = items[curIdx].name;
+      disp.style.color = 'var(--text-primary)';
+      box.className = 'status-box';
+    } else {
+      lbl.innerText = `ALL ${cat.toUpperCase()} MAPPED`;
+      disp.innerText = 'DONE!';
+      disp.style.color = 'var(--emerald-400)';
+      box.className = 'status-box ready';
+    }
+  },
+
+  handleMapClick: function(e) {
+    const cat = this.mapCategory;
+    const items = this.mapped[cat];
+    if (!items) return;
+    const selIdx = this.selectedMapIdx[cat];
+    if (!items[selIdx]) return;
+
+    const canvas = document.getElementById('pf-canvas-map');
+    const pt = this.getCanvasCoords(canvas, e);
+
+    items[selIdx].x = Math.round(pt.x);
+    items[selIdx].y = Math.round(pt.y);
+    items[selIdx].skipped = false;
+
+    const firstUnmapped = items.findIndex(i => i.x === 0 && i.y === 0 && !i.skipped);
+    this.currentMapIdx[cat] = (firstUnmapped === -1) ? items.length : firstUnmapped;
+
+    let nextBelow = -1;
+    for (let i = selIdx + 1; i < items.length; i++) {
+      if (items[i].x === 0 && items[i].y === 0 && !items[i].skipped) {
+        nextBelow = i;
+        break;
+      }
+    }
+
+    if (nextBelow !== -1) {
+      this.selectItemForEdit(nextBelow);
+    } else {
+      document.getElementById('btn-confirm-edit').classList.add('hidden');
+      this.updateMapStatusUI();
+      this.renderMappedList();
+      this.drawMap();
+    }
+  },
+
+  undoLastMap: function() {
+    const cat = this.mapCategory;
+    const items = this.mapped[cat];
+    if (items && this.currentMapIdx[cat] > 0) {
+      this.currentMapIdx[cat]--;
+      const idx = this.currentMapIdx[cat];
+      items[idx].x = 0;
+      items[idx].y = 0;
+      items[idx].skipped = false;
+      this.selectItemForEdit(idx);
+    }
+  },
+
+  unmapSelectedItem: function() {
+    const cat = this.mapCategory;
+    const items = this.mapped[cat];
+    const selIdx = this.selectedMapIdx[cat];
+    if (!items || !items[selIdx]) return;
+
+    items[selIdx].x = 0;
+    items[selIdx].y = 0;
+    items[selIdx].skipped = false;
+
+    const firstUnmapped = items.findIndex(i => i.x === 0 && i.y === 0 && !i.skipped);
+    this.currentMapIdx[cat] = (firstUnmapped === -1) ? items.length : firstUnmapped;
+
+    this.selectItemForEdit(selIdx);
+    this.showToast(`Unmapped ${items[selIdx].name}`, 'info');
+  },
+
+  drawMarkerShape: function(ctx, cat, x, y, r, fill, stroke, lineWidth) {
+    ctx.beginPath();
+    if (cat === 'switches') {
+      // Square for switches
+      ctx.rect(x - r * 0.85, y - r * 0.85, r * 1.7, r * 1.7);
+    } else if (cat === 'solenoids') {
+      // Equilateral triangle for solenoids
+      ctx.moveTo(x, y - r * 1.15);
+      ctx.lineTo(x + r, y + r * 0.58);
+      ctx.lineTo(x - r, y + r * 0.58);
+      ctx.closePath();
+    } else {
+      // Circle for lamps
+      ctx.arc(x, y, r, 0, 2 * Math.PI);
+    }
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lineWidth;
+    ctx.stroke();
+  },
+
+  drawMap: function() {
+    if (this.mapCategory === 'image') {
+      this.drawCropPreview();
+      return;
+    }
+
+    const canvas = document.getElementById('pf-canvas-map');
+    const ctx = canvas.getContext('2d');
+    if (!ctx || !this.img) return;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(this.img, 0, 0);
+
+    const baseRad = Math.max(6, canvas.width * this.CONST.RAD_PCT);
+    const activeCat = this.mapCategory;
+    const showOthers = document.getElementById('chk-show-all-types').checked;
+
+    if (showOthers) {
+      ['lamps', 'switches', 'solenoids'].forEach(cat => {
+        if (cat === activeCat) return;
+        this.mapped[cat].forEach(item => {
+          if (item.x === 0 && item.y === 0) return;
+          const r = baseRad * this.CONST.SIZES[item.size] * 0.8;
+          this.drawMarkerShape(ctx, cat, item.x, item.y, r, 'rgba(180,180,180,0.35)', 'rgba(0,0,0,0.6)', 1);
+        });
+      });
+    }
+
+    const selIdx = this.selectedMapIdx[activeCat];
+    this.mapped[activeCat].forEach((item, idx) => {
+      if (item.x === 0 && item.y === 0) return;
+      const r = baseRad * this.CONST.SIZES[item.size];
+      const isSel = (idx === selIdx);
+      const fill = isSel ? this.CONST.COLORS[item.color] : this.CONST.COLORS[item.color].replace('0.9', '0.55');
+      const stroke = isSel ? '#fff' : '#000';
+
+      if (isSel && this.mapFlashOn) {
+        const haloR = r + Math.max(4, baseRad * 0.35);
+        ctx.save();
+        ctx.beginPath();
+        if (activeCat === 'switches') {
+          ctx.rect(item.x - haloR * 0.85, item.y - haloR * 0.85, haloR * 1.7, haloR * 1.7);
+        } else if (activeCat === 'solenoids') {
+          ctx.moveTo(item.x, item.y - haloR * 1.15);
+          ctx.lineTo(item.x + haloR, item.y + haloR * 0.58);
+          ctx.lineTo(item.x - haloR, item.y + haloR * 0.58);
+          ctx.closePath();
+        } else {
+          ctx.arc(item.x, item.y, haloR, 0, 2 * Math.PI);
+        }
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+        ctx.lineWidth = 3;
+        ctx.shadowColor = '#ffffff';
+        ctx.shadowBlur = 14;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      this.drawMarkerShape(ctx, activeCat, item.x, item.y, r, fill, stroke, isSel ? 2.5 : 1);
+    });
+  },
+
+  toggleFit: function(fitToWidth) {
+    document.getElementById('chk-fit-width-img').checked = fitToWidth;
+    document.getElementById('chk-fit-width-map').checked = fitToWidth;
+    document.getElementById('chk-fit-width-anim').checked = fitToWidth;
+
+    ['pf-canvas-map', 'pf-canvas-anim'].forEach(id => {
+      const c = document.getElementById(id);
+      if (c) {
+        c.style.width = fitToWidth ? '100%' : 'auto';
+        c.style.height = fitToWidth ? 'auto' : '100%';
+      }
+    });
+  },
+
+  // --- PAGE 4: CREATE ANIMATIONS ---
+  setupAnimCanvas: function() {
+    const canvas = document.getElementById('pf-canvas-anim');
+    if (!this.img) return;
+    canvas.width = this.img.width;
+    canvas.height = this.img.height;
+    const fit = document.getElementById('chk-fit-width-anim').checked;
+    canvas.style.width = fit ? '100%' : 'auto';
+    canvas.style.height = fit ? 'auto' : '100%';
+
+    canvas.onclick = null;
+    canvas.onmousedown = (e) => this.onAnimMouseDown(e);
+    canvas.onmousemove = (e) => this.onAnimMouseMove(e);
+    canvas.onmouseup = (e) => this.onAnimMouseUp(e);
+    canvas.onmouseleave = () => {
+      if (this.manualDrag) {
+        this.manualDrag = null;
+        this.drawAnim();
+      }
+    };
+  },
+
+  getDefaultAnimParams: function(type) {
+    const cx = this.centerX || (this.img ? Math.floor(this.img.width / 2) : 300);
+    const cy = this.centerY || (this.img ? Math.floor(this.img.height / 2) : 550);
+    if (type === 'radar') {
+      return { centerX: cx, centerY: cy, startAngle: 0, stopAngle: 360, arms: 1, proximity: 10.0 };
+    }
+    if (type === 'centerOut') {
+      return { centerX: cx, centerY: cy, shape: 'circle', spin: false, proximity: 2.0 };
+    }
+    if (type === 'sideSide') {
+      return { proximity: 2.0 };
+    }
+    if (type === 'rain') {
+      return { rainDrops: this.generateRainDrops() };
+    }
+    return {};
+  },
+
+  generateRainDrops: function() {
+    const drops = [];
+    for (let i = 0; i < 15; i++) {
+      drops.push({
+        xPct: Math.random(),
+        startPct: Math.random(),
+        speed: 15 + Math.random() * 20
+      });
+    }
+    return drops;
+  },
+
+  openCreateAnimModal: function() {
+    const sel = document.getElementById('modal-algo-select');
+    sel.value = 'radar';
+    this.updateCreateModalSuggestedName();
+    document.getElementById('modal-create-anim').classList.remove('hidden');
+    const nameInput = document.getElementById('modal-anim-name');
+    setTimeout(() => { nameInput.focus(); nameInput.select(); }, 20);
+  },
+
+  closeCreateAnimModal: function() {
+    document.getElementById('modal-create-anim').classList.add('hidden');
+  },
+
+  updateCreateModalSuggestedName: function() {
+    const sel = document.getElementById('modal-algo-select');
+    const typeName = sel.options[sel.selectedIndex].text;
+    let count = 1;
+    this.animations.forEach(a => { if (a.name.startsWith(typeName)) count++; });
+    document.getElementById('modal-anim-name').value = `${typeName} ${count}`;
+  },
+
+  confirmCreateAnimation: function() {
+    const type = document.getElementById('modal-algo-select').value;
+    const name = document.getElementById('modal-anim-name').value.trim() || `Animation ${this.animations.length + 1}`;
+    const params = this.getDefaultAnimParams(type);
+    const anim = { name, type, params, frames: [] };
+
+    if (type === 'blank') {
+      for (let i = 0; i < this.CONST.STEPS; i++) {
+        anim.frames.push(new Uint8Array(this.CONST.BYTES).fill(0));
+      }
+    } else {
+      this.recalculateAnimation(anim);
+    }
+
+    this.animations.push(anim);
+    this.closeCreateAnimModal();
+    this.selectAnim(this.animations.length - 1);
+  },
+
+  recalculateAnimation: function(anim) {
+    if (!anim || anim.type === 'blank') return;
+    const frames = [];
+    for (let i = 0; i < this.CONST.STEPS; i++) {
+      frames.push(new Uint8Array(this.CONST.BYTES).fill(0));
+    }
+    if (anim.type === 'radar') this.algoRadar(frames, anim.params);
+    else if (anim.type === 'centerOut') this.algoCenterOut(frames, anim.params);
+    else if (anim.type === 'sideSide') this.algoSideToSide(frames, anim.params);
+    else if (anim.type === 'bottomTop') this.algoBottomTop(frames);
+    else if (anim.type === 'rain') this.algoRain(frames, anim.params);
+    anim.frames = frames;
+  },
+
+  onStepsChange: function(val) {
+    const newSteps = Math.max(1, Math.min(255, parseInt(val, 10) || 24));
+    this.CONST.STEPS = newSteps;
+
+    this.animations.forEach(anim => {
+      if (anim.type === 'blank' || !anim.type) {
+        while (anim.frames.length < newSteps) {
+          anim.frames.push(new Uint8Array(this.CONST.BYTES).fill(0));
+        }
+        if (anim.frames.length > newSteps) {
+          anim.frames.length = newSteps;
+        }
+      } else {
+        this.recalculateAnimation(anim);
+      }
+    });
+
+    if (this.currentFrame >= newSteps) this.currentFrame = newSteps - 1;
+    const scrubber = document.getElementById('scrubber');
+    scrubber.max = newSteps - 1;
+    scrubber.value = this.currentFrame;
+    document.getElementById('frame-lbl').innerText = `Frame: ${this.currentFrame} / ${newSteps - 1}`;
+    this.drawAnim();
+  },
+
+  setCenterMode: function() {
+    this.settingCenter = true;
+    document.getElementById('pf-canvas-anim').style.cursor = 'crosshair';
+    this.showToast('Click anywhere on the playfield to set the center point.', 'info');
+  },
+
+  setManualTool: function(mode) {
+    this.manualTool = mode;
+    this.manualDrag = null;
+    this.renderAnimToolPalette();
+    const canvas = document.getElementById('pf-canvas-anim');
+    if (canvas) canvas.style.cursor = (mode === 'click') ? 'pointer' : 'crosshair';
+  },
+
+  onAnimMouseDown: function(e) {
+    const canvas = document.getElementById('pf-canvas-anim');
+    const pt = this.getCanvasCoords(canvas, e);
+    const anim = this.animations[this.currentAnimIndex];
+
+    if (this.settingCenter) {
+      this.centerX = Math.round(pt.x);
+      this.centerY = Math.round(pt.y);
+      if (anim && anim.params) {
+        anim.params.centerX = this.centerX;
+        anim.params.centerY = this.centerY;
+        this.recalculateAnimation(anim);
+      }
+      this.settingCenter = false;
+      canvas.style.cursor = 'default';
+      this.renderAnimToolPalette();
+      this.drawAnim();
+      return;
+    }
+
+    if (!anim) return;
+
+    if (anim.type === 'blank' && (this.manualTool === 'box' || this.manualTool === 'circle')) {
+      this.manualDrag = {
+        mode: this.manualTool,
+        startX: pt.x,
+        startY: pt.y,
+        curX: pt.x,
+        curY: pt.y,
+        subtract: e.shiftKey
+      };
+      this.drawAnim();
+    } else {
+      this.toggleLampAt(pt.x, pt.y);
+    }
+  },
+
+  onAnimMouseMove: function(e) {
+    if (!this.manualDrag) return;
+    const canvas = document.getElementById('pf-canvas-anim');
+    const pt = this.getCanvasCoords(canvas, e);
+    this.manualDrag.curX = pt.x;
+    this.manualDrag.curY = pt.y;
+    this.manualDrag.subtract = e.shiftKey;
+    this.drawAnim();
+  },
+
+  onAnimMouseUp: function(e) {
+    if (!this.manualDrag) return;
+    const canvas = document.getElementById('pf-canvas-anim');
+    const pt = this.getCanvasCoords(canvas, e);
+    const drag = this.manualDrag;
+    drag.curX = pt.x;
+    drag.curY = pt.y;
+    drag.subtract = e.shiftKey;
+
+    const anim = this.animations[this.currentAnimIndex];
+    if (anim && anim.frames[this.currentFrame]) {
+      const frame = anim.frames[this.currentFrame];
+      if (drag.mode === 'box') {
+        const minX = Math.min(drag.startX, drag.curX);
+        const maxX = Math.max(drag.startX, drag.curX);
+        const minY = Math.min(drag.startY, drag.curY);
+        const maxY = Math.max(drag.startY, drag.curY);
+        this.mapped.lamps.forEach(l => {
+          if (l.x === 0 && l.y === 0) return;
+          if (l.x >= minX && l.x <= maxX && l.y >= minY && l.y <= maxY) {
+            this.setLampStateInFrame(frame, l.id, !drag.subtract);
+          }
+        });
+      } else if (drag.mode === 'circle') {
+        const radius = Math.hypot(drag.curX - drag.startX, drag.curY - drag.startY);
+        this.mapped.lamps.forEach(l => {
+          if (l.x === 0 && l.y === 0) return;
+          const dist = Math.hypot(l.x - drag.startX, l.y - drag.startY);
+          if (dist <= radius) {
+            this.setLampStateInFrame(frame, l.id, !drag.subtract);
+          }
+        });
+      }
+    }
+
+    this.manualDrag = null;
+    this.drawAnim();
+  },
+
+  setLampStateInFrame: function(frameBytes, id, isOn) {
+    if (id < 0 || id >= this.CONST.MAX_LAMPS) return;
+    const byteIdx = Math.floor(id / 8);
+    const mask = (1 << (id % 8));
+    if (isOn) frameBytes[byteIdx] |= mask;
+    else frameBytes[byteIdx] &= ~mask;
+  },
+
+  clearCurrentFrame: function() {
+    const anim = this.animations[this.currentAnimIndex];
+    if (!anim || !anim.frames[this.currentFrame]) return;
+    anim.frames[this.currentFrame].fill(0);
+    this.drawAnim();
+  },
+
+  openConfirmCopyAllModal: function() {
+    if (this.currentAnimIndex < 0) return;
+    document.getElementById('confirm-copy-all-text').innerText =
+      `Are you sure you want to copy Frame ${this.currentFrame} to all frames? This will overwrite all other frames in this animation.`;
+    document.getElementById('modal-confirm-copy-all').classList.remove('hidden');
+  },
+
+  closeConfirmCopyAllModal: function() {
+    document.getElementById('modal-confirm-copy-all').classList.add('hidden');
+  },
+
+  confirmCopyFrameToAll: function() {
+    const anim = this.animations[this.currentAnimIndex];
+    if (anim && anim.frames[this.currentFrame]) {
+      const src = new Uint8Array(anim.frames[this.currentFrame]);
+      for (let f = 0; f < anim.frames.length; f++) {
+        anim.frames[f].set(src);
+      }
+      this.showToast(`Copied Frame ${this.currentFrame} to all ${anim.frames.length} frames.`, 'success');
+    }
+    this.closeConfirmCopyAllModal();
+    this.drawAnim();
+  },
+
+  toggleLampAt: function(x, y) {
+    let closest = -1;
+    let minD = 30;
+    const lamps = this.mapped.lamps;
+    lamps.forEach((l, i) => {
+      if (l.x === 0 && l.y === 0) return;
+      const d = Math.sqrt((l.x - x) ** 2 + (l.y - y) ** 2);
+      if (d < minD) { minD = d; closest = i; }
+    });
+    if (closest > -1) {
+      const anim = this.animations[this.currentAnimIndex];
+      const id = lamps[closest].id;
+      anim.frames[this.currentFrame][Math.floor(id / 8)] ^= (1 << (id % 8));
+      this.drawAnim();
+    }
+  },
+
+  copyLastFrame: function() {
+    if (this.currentAnimIndex < 0) {
+      this.showToast('Create or select an animation first.', 'error');
+      return;
+    }
+    const anim = this.animations[this.currentAnimIndex];
+    const prevFrame = (this.currentFrame === 0) ? (this.CONST.STEPS - 1) : (this.currentFrame - 1);
+    anim.frames[this.currentFrame].set(anim.frames[prevFrame]);
+    this.drawAnim();
+  },
+
+  scrub: function(v) {
+    this.currentFrame = parseInt(v, 10);
+    document.getElementById('scrubber').value = v;
+    document.getElementById('frame-lbl').innerText = `Frame: ${this.currentFrame} / ${this.CONST.STEPS - 1}`;
+    this.drawAnim();
+  },
+
+  stepFrame: function(d) {
+    let n = this.currentFrame + d;
+    if (n >= this.CONST.STEPS) n = 0;
+    if (n < 0) n = this.CONST.STEPS - 1;
+    this.scrub(n);
+  },
+
+  togglePlay: function() {
+    if (this.isPlaying) {
+      clearInterval(this.playInterval);
+      this.isPlaying = false;
+      document.getElementById('btn-play').innerText = 'Play';
+    } else {
+      if (this.animations.length === 0) return;
+      if (this.currentAnimIndex < 0) this.selectAnim(0);
+      this.isPlaying = true;
+      document.getElementById('btn-play').innerText = 'Pause';
+      this.playInterval = setInterval(() => this.stepFrame(1), 100);
+    }
+  },
+
+  getProximityPixels: function(pct) {
+    const canvas = document.getElementById('pf-canvas-anim');
+    const maxDim = Math.max(canvas.width || 600, canvas.height || 1100);
+    return maxDim * ((parseFloat(pct) || 2.0) / 100);
+  },
+
+  getRadarLampsAtAngle: function(anim, angleDeg) {
+    const matchedIds = new Set();
+    if (!anim) return matchedIds;
+    const canvas = document.getElementById('pf-canvas-anim');
+    const p = anim.params || {};
+    const cx = (p.centerX !== undefined) ? p.centerX : this.centerX;
+    const cy = (p.centerY !== undefined) ? p.centerY : this.centerY;
+    const pct = (p.proximity !== undefined) ? p.proximity : 10.0;
+    const limit = (pct / 100.0) * Math.PI;
+    const arms = parseInt(p.arms, 10) || 1;
+    const baseRad = Math.max(5, (canvas.width || 600) * this.CONST.RAD_PCT);
+    const baseAngle = (((angleDeg % 360) + 360) % 360) * (Math.PI / 180);
+
+    this.mapped.lamps.forEach(l => {
+      if (l.x === 0 && l.y === 0) return;
+      const r = baseRad * this.CONST.SIZES[l.size];
+      const distToCenter = Math.sqrt((l.x - cx) ** 2 + (l.y - cy) ** 2);
+      if (distToCenter < r) {
+        matchedIds.add(l.id);
+        return;
+      }
+      const dx = l.x - cx;
+      const dy = l.y - cy;
+      let lampAngle = Math.atan2(dy, dx);
+      if (lampAngle < 0) lampAngle += 2 * Math.PI;
+      for (let a = 0; a < arms; a++) {
+        const armOffset = (2.0 * Math.PI / arms) * a;
+        const currentArmAngle = (baseAngle + armOffset) % (2.0 * Math.PI);
+        let diff = Math.abs(lampAngle - currentArmAngle);
+        if (diff > Math.PI) diff = (2 * Math.PI) - diff;
+        if (diff < limit) {
+          matchedIds.add(l.id);
+          break;
+        }
+      }
+    });
+    return matchedIds;
+  },
+
+  startRadarPreviewFlash: function() {
+    this.stopRadarPreviewFlash();
+    this.radarPreviewFlashOn = true;
+    this.radarPreviewInterval = setInterval(() => {
+      this.radarPreviewFlashOn = !this.radarPreviewFlashOn;
+      this.drawAnim();
+    }, 220);
+  },
+
+  stopRadarPreviewFlash: function() {
+    if (this.radarPreviewInterval) {
+      clearInterval(this.radarPreviewInterval);
+      this.radarPreviewInterval = null;
+    }
+    this.radarPreviewFlashOn = true;
+  },
+
+  algoRadar: function(frames, params) {
+    const canvas = document.getElementById('pf-canvas-anim');
+    const p = params || {};
+    const cx = (p.centerX !== undefined) ? p.centerX : this.centerX;
+    const cy = (p.centerY !== undefined) ? p.centerY : this.centerY;
+    const pct = (p.proximity !== undefined) ? p.proximity : 10.0;
+    const limit = (pct / 100.0) * Math.PI;
+    const arms = parseInt(p.arms, 10) || 1;
+    const startDeg = (p.startAngle !== undefined) ? p.startAngle : 0;
+    const stopDeg = (p.stopAngle !== undefined) ? p.stopAngle : 360;
+    const baseRad = Math.max(5, (canvas.width || 600) * this.CONST.RAD_PCT);
+
+    const startRad = (startDeg * Math.PI) / 180;
+    let sweepDeg = stopDeg - startDeg;
+    if (sweepDeg <= 0) sweepDeg += 360;
+    const sweepRad = (sweepDeg * Math.PI) / 180;
+    const isFullCircle = Math.abs(sweepDeg - 360) < 0.01;
+
+    for (let f = 0; f < this.CONST.STEPS; f++) {
+      const denom = isFullCircle ? this.CONST.STEPS : Math.max(1, this.CONST.STEPS - 1);
+      const baseAngle = (startRad + sweepRad * (f / denom)) % (2 * Math.PI);
+      this.mapped.lamps.forEach(l => {
+        if (l.x === 0 && l.y === 0) return;
+        const r = baseRad * this.CONST.SIZES[l.size];
+        const distToCenter = Math.sqrt((l.x - cx) ** 2 + (l.y - cy) ** 2);
+        if (distToCenter < r) {
+          this.setBit(frames, f, l.id);
+          return;
+        }
+        const dx = l.x - cx;
+        const dy = l.y - cy;
+        let lampAngle = Math.atan2(dy, dx);
+        if (lampAngle < 0) lampAngle += 2 * Math.PI;
+        for (let a = 0; a < arms; a++) {
+          const armOffset = (2.0 * Math.PI / arms) * a;
+          const currentArmAngle = (baseAngle + armOffset) % (2.0 * Math.PI);
+          let diff = Math.abs(lampAngle - currentArmAngle);
+          if (diff > Math.PI) diff = (2 * Math.PI) - diff;
+          if (diff < limit) {
+            this.setBit(frames, f, l.id);
+            break;
+          }
+        }
+      });
+    }
+  },
+
+  algoCenterOut: function(frames, params) {
+    const canvas = document.getElementById('pf-canvas-anim');
+    const p = params || {};
+    const cx = (p.centerX !== undefined) ? p.centerX : this.centerX;
+    const cy = (p.centerY !== undefined) ? p.centerY : this.centerY;
+    const limit = this.getProximityPixels(p.proximity !== undefined ? p.proximity : 2.0);
+    const shape = p.shape || 'circle';
+    const doSpin = !!p.spin;
+    const w = canvas.width || 600;
+    const h = canvas.height || 1100;
+    const maxDist = Math.sqrt((w / 2) ** 2 + (h / 2) ** 2) * 1.5;
+
+    for (let f = 0; f < this.CONST.STEPS; f++) {
+      const progress = this.CONST.STEPS > 1 ? f / (this.CONST.STEPS - 1) : 0;
+      this.mapped.lamps.forEach(l => {
+        if (l.x === 0 && l.y === 0) return;
+        let lx = l.x - cx;
+        let ly = l.y - cy;
+
+        if (shape === 'circle') {
+          const d = Math.sqrt(lx * lx + ly * ly);
+          const r = maxDist * progress;
+          if (Math.abs(d - r) < limit) this.setBit(frames, f, l.id);
+        } else if (shape === 'rect') {
+          if (doSpin) {
+            const angle = (Math.PI / 2) * progress;
+            const s = Math.sin(-angle), c = Math.cos(-angle);
+            const tx = lx * c - ly * s, ty = lx * s + ly * c;
+            lx = tx; ly = ty;
+          }
+          const currentW = (w * progress) / 2;
+          const currentH = (h * progress) / 2;
+          const onHorz = (Math.abs(Math.abs(ly) - currentH) < limit) && (Math.abs(lx) < currentW + limit);
+          const onVert = (Math.abs(Math.abs(lx) - currentW) < limit) && (Math.abs(ly) < currentH + limit);
+          if (onHorz || onVert) this.setBit(frames, f, l.id);
+        } else if (shape === 'tri') {
+          if (doSpin) {
+            const angle = (Math.PI / 3) * progress;
+            const s = Math.sin(-angle), c = Math.cos(-angle);
+            const tx = lx * c - ly * s, ty = lx * s + ly * c;
+            lx = tx; ly = ty;
+          }
+          const R = maxDist * progress;
+          const p1 = { x: 0, y: -R };
+          const p2 = { x: R * 0.866, y: R * 0.5 };
+          const p3 = { x: -R * 0.866, y: R * 0.5 };
+          if (this.distToSegment({ x: lx, y: ly }, p1, p2) < limit) this.setBit(frames, f, l.id);
+          if (this.distToSegment({ x: lx, y: ly }, p2, p3) < limit) this.setBit(frames, f, l.id);
+          if (this.distToSegment({ x: lx, y: ly }, p3, p1) < limit) this.setBit(frames, f, l.id);
+        }
+      });
+    }
+  },
+
+  algoSideToSide: function(frames, params) {
+    const canvas = document.getElementById('pf-canvas-anim');
+    const p = params || {};
+    const limit = this.getProximityPixels(p.proximity !== undefined ? p.proximity : 2.0);
+    const w = canvas.width || 600;
+    const halfSteps = Math.max(2, Math.floor(this.CONST.STEPS / 2));
+
+    for (let f = 0; f < this.CONST.STEPS; f++) {
+      let xTarget = 0;
+      if (f < halfSteps) {
+        xTarget = (f / (halfSteps - 1)) * w;
+      } else {
+        const f2 = f - halfSteps;
+        const denom = Math.max(1, this.CONST.STEPS - halfSteps - 1);
+        xTarget = w - ((f2 / denom) * w);
+      }
+      this.mapped.lamps.forEach(l => {
+        if (l.x === 0 && l.y === 0) return;
+        if (Math.abs(l.x - xTarget) < limit) this.setBit(frames, f, l.id);
+      });
+    }
+  },
+
+  algoBottomTop: function(frames) {
+    const canvas = document.getElementById('pf-canvas-anim');
+    const h = canvas.height || 1100;
+    for (let f = 0; f < this.CONST.STEPS; f++) {
+      const yMin = h - ((f + 1) * (h / this.CONST.STEPS));
+      const yMax = h - (f * (h / this.CONST.STEPS));
+      this.mapped.lamps.forEach(l => {
+        if (l.x === 0 && l.y === 0) return;
+        if (l.y >= yMin && l.y <= yMax) this.setBit(frames, f, l.id);
+      });
+    }
+  },
+
+  algoRain: function(frames, params) {
+    const canvas = document.getElementById('pf-canvas-anim');
+    const w = canvas.width || 600;
+    const p = params || {};
+    if (!p.rainDrops || !p.rainDrops.length) {
+      p.rainDrops = this.generateRainDrops();
+    }
+    p.rainDrops.forEach(drop => {
+      const dx = drop.xPct * w;
+      const start = Math.floor(drop.startPct * this.CONST.STEPS);
+      const speed = drop.speed;
+      for (let f = 0; f < this.CONST.STEPS; f++) {
+        const dy = ((f - start + this.CONST.STEPS) % this.CONST.STEPS) * speed;
+        this.mapped.lamps.forEach(l => {
+          if (l.x === 0 && l.y === 0) return;
+          if (Math.abs(l.x - dx) < 25 && Math.abs(l.y - dy) < 25) this.setBit(frames, f, l.id);
+        });
+      }
+    });
+  },
+
+  distToSegment: function(p, v, w) {
+    const l2 = (v.x - w.x) ** 2 + (v.y - w.y) ** 2;
+    if (l2 === 0) return Math.sqrt((p.x - v.x) ** 2 + (p.y - v.y) ** 2);
+    let t = ((p.x - v.x) * (w.x - v.x) + (p.y - v.y) * (w.y - v.y)) / l2;
+    t = Math.max(0, Math.min(1, t));
+    return Math.sqrt((p.x - (v.x + t * (w.x - v.x))) ** 2 + (p.y - (v.y + t * (w.y - v.y))) ** 2);
+  },
+
+  setBit: function(frames, f, id) {
+    if (id >= 0 && id < this.CONST.MAX_LAMPS) {
+      frames[f][Math.floor(id / 8)] |= (1 << (id % 8));
+    }
+  },
+
+  escapeHtml: function(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  },
+
+  renderAnimList: function() {
+    const list = document.getElementById('anim-list');
+    const countEl = document.getElementById('anim-list-count');
+    if (countEl) {
+      countEl.innerText = `Saved Animations (${this.animations.length})`;
+    }
+    if (!list) return;
+    list.innerHTML = '';
+
+    if (this.animations.length === 0) {
+      list.innerHTML = '<div class="anim-empty-state">No animations created yet</div>';
+      return;
+    }
+
+    this.animations.forEach((a, i) => {
+      const div = document.createElement('div');
+      div.className = `anim-item ${i === this.currentAnimIndex ? 'active' : ''}`;
+      div.innerHTML = `
+        <span class="anim-item-label">
+          <span class="anim-idx-pill">${i}</span>
+          <span>${this.escapeHtml(a.name)}</span>
+        </span>
+        <button type="button" class="anim-del-btn" title="Delete animation" aria-label="Delete ${this.escapeHtml(a.name)}" onclick="app.delAnim(event, ${i})">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+        </button>
+      `;
+      div.onclick = () => this.selectAnim(i);
+      list.appendChild(div);
+    });
+  },
+
+  selectAnim: function(idx) {
+    this.currentAnimIndex = idx;
+    this.manualDrag = null;
+    this.settingCenter = false;
+    const anim = this.animations[idx];
+    if (anim && anim.params && anim.params.centerX !== undefined) {
+      this.centerX = anim.params.centerX;
+      this.centerY = anim.params.centerY;
+    }
+    this.renderAnimList();
+    this.renderAnimToolPalette();
+    this.drawAnim();
+  },
+
+  delAnim: function(e, i) {
+    e.stopPropagation();
+    this.animations.splice(i, 1);
+    const nextIdx = this.animations.length > 0 ? Math.min(i, this.animations.length - 1) : -1;
+    this.selectAnim(nextIdx);
+  },
+
+  renderAnimToolPalette: function() {
+    const palette = document.getElementById('anim-tool-palette');
+    const hintEl = document.getElementById('anim-canvas-hint');
+    if (!palette) return;
+
+    const anim = this.animations[this.currentAnimIndex];
+    if (!anim) {
+      palette.classList.add('hidden');
+      palette.innerHTML = '';
+      if (hintEl) hintEl.innerText = 'Create or select an animation to edit its parameters or frames.';
+      return;
+    }
+
+    palette.classList.remove('hidden');
+    const p = anim.params || (anim.params = this.getDefaultAnimParams(anim.type || 'blank'));
+
+    if (anim.type === 'radar') {
+      if (hintEl) hintEl.innerText = 'Drag handles in the Radar circle or click lamps to toggle ON/OFF.';
+      palette.innerHTML = `
+        <div class="tool-palette-title">
+          <span>Radar Sweep Tools</span>
+          <button class="secondary" style="padding:3px 8px; font-size:0.72rem;" onclick="app.resetRadarAngles()">Full 360&deg;</button>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <button class="secondary" onclick="app.setCenterMode()">Set Center</button>
+          <span style="font-size:0.78rem; color:var(--text-secondary); font-family:var(--font-mono);">(${p.centerX}, ${p.centerY})</span>
+        </div>
+        <div class="radar-widget-wrap">
+          <canvas id="radar-angle-canvas" width="160" height="160"></canvas>
+          <div class="radar-angle-readout">
+            <span style="color:var(--emerald-400);">Start: <strong id="radar-start-lbl">${Math.round(p.startAngle)}&deg;</strong></span>
+            <span style="color:var(--amber-400);">Stop: <strong id="radar-stop-lbl">${Math.round(p.stopAngle)}&deg;</strong></span>
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:end;">
+          <div>
+            <label style="margin-bottom:4px;">Arms (1-5):</label>
+            <input type="number" min="1" max="5" value="${p.arms || 1}" style="margin:0; font-family:var(--font-mono);" oninput="app.updateSelectedAnimParam('arms', Math.max(1, Math.min(5, parseInt(this.value,10)||1)))">
+          </div>
+          <div>
+            <label style="margin-bottom:4px;">Width: <span id="pal-prox-val" style="color:var(--emerald-400); font-family:var(--font-mono);">${p.proximity}%</span></label>
+            <input type="range" min="2.0" max="50.0" step="0.5" value="${p.proximity}" style="margin:0;" oninput="document.getElementById('pal-prox-val').innerText=this.value+'%'; app.updateSelectedAnimParam('proximity', parseFloat(this.value))">
+          </div>
+        </div>
+      `;
+      this.initRadarAngleWidget();
+    } else if (anim.type === 'centerOut') {
+      if (hintEl) hintEl.innerText = 'Adjust Center Out settings or click lamps to toggle ON/OFF.';
+      palette.innerHTML = `
+        <div class="tool-palette-title"><span>Center Out Tools</span></div>
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <button class="secondary" onclick="app.setCenterMode()">Set Center</button>
+          <span style="font-size:0.78rem; color:var(--text-secondary); font-family:var(--font-mono);">(${p.centerX}, ${p.centerY})</span>
+        </div>
+        <div>
+          <label>Shape:</label>
+          <select style="margin-bottom:6px;" onchange="app.updateSelectedAnimParam('shape', this.value)">
+            <option value="circle" ${p.shape === 'circle' ? 'selected' : ''}>Circle</option>
+            <option value="rect" ${p.shape === 'rect' ? 'selected' : ''}>Rectangle</option>
+            <option value="tri" ${p.shape === 'tri' ? 'selected' : ''}>Triangle (Eq)</option>
+          </select>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin:4px 0 8px;">
+            <input type="checkbox" ${p.spin ? 'checked' : ''} onchange="app.updateSelectedAnimParam('spin', this.checked)"> Spin as it grows
+          </label>
+          <label>Effect Width: <span id="pal-prox-val" style="color:var(--emerald-400); font-family:var(--font-mono);">${p.proximity}%</span></label>
+          <input type="range" min="0.1" max="20.0" step="0.1" value="${p.proximity}" style="margin:0;" oninput="document.getElementById('pal-prox-val').innerText=this.value+'%'; app.updateSelectedAnimParam('proximity', parseFloat(this.value))">
+        </div>
+      `;
+    } else if (anim.type === 'sideSide') {
+      if (hintEl) hintEl.innerText = 'Adjust Side-to-Side width or click lamps to toggle ON/OFF.';
+      palette.innerHTML = `
+        <div class="tool-palette-title"><span>Side to Side Tools</span></div>
+        <div>
+          <label>Effect Width: <span id="pal-prox-val" style="color:var(--emerald-400); font-family:var(--font-mono);">${p.proximity}%</span></label>
+          <input type="range" min="0.1" max="20.0" step="0.1" value="${p.proximity}" style="margin:0;" oninput="document.getElementById('pal-prox-val').innerText=this.value+'%'; app.updateSelectedAnimParam('proximity', parseFloat(this.value))">
+        </div>
+      `;
+    } else if (anim.type === 'rain') {
+      if (hintEl) hintEl.innerText = 'Regenerate rain drops or click lamps to toggle ON/OFF.';
+      palette.innerHTML = `
+        <div class="tool-palette-title"><span>Rain Tools</span></div>
+        <button class="secondary" style="width:100%;" onclick="app.regenerateRain()">Regenerate Drops</button>
+      `;
+    } else if (anim.type === 'blank') {
+      if (hintEl) hintEl.innerText = 'Hold Shift while dragging Box or Circle to subtract lamps.';
+      palette.innerHTML = `
+        <div class="tool-palette-title"><span>Manual Frame Tools</span></div>
+        <div class="tool-mode-grid">
+          <button class="tool-mode-btn ${this.manualTool === 'click' ? 'active' : ''}" onclick="app.setManualTool('click')">Click Toggle</button>
+          <button class="tool-mode-btn ${this.manualTool === 'box' ? 'active' : ''}" onclick="app.setManualTool('box')">Box Add/Sub</button>
+          <button class="tool-mode-btn ${this.manualTool === 'circle' ? 'active' : ''}" onclick="app.setManualTool('circle')">Circle Add/Sub</button>
+        </div>
+        <div class="tool-hint">Drag on playfield to add lamps. Hold <strong>Shift</strong> to subtract lamps.</div>
+        <div class="tool-mode-grid">
+          <button class="secondary" onclick="app.copyLastFrame()" title="Copy lamp states from previous frame into current frame">Copy Last</button>
+          <button class="secondary" onclick="app.clearCurrentFrame()">Clear Frame</button>
+          <button class="secondary" onclick="app.openConfirmCopyAllModal()">Copy to All</button>
+        </div>
+      `;
+    } else {
+      if (hintEl) hintEl.innerText = 'Click lamps on playfield to toggle ON/OFF for the active frame.';
+      palette.innerHTML = `
+        <div class="tool-palette-title"><span>Bottom to Top</span></div>
+        <div class="tool-hint">Sweeps vertically from bottom to top across all ${this.CONST.STEPS} frames.</div>
+      `;
+    }
+  },
+
+  updateSelectedAnimParam: function(key, val) {
+    const anim = this.animations[this.currentAnimIndex];
+    if (!anim) return;
+    if (!anim.params) anim.params = {};
+    anim.params[key] = val;
+    this.recalculateAnimation(anim);
+    this.drawAnim();
+  },
+
+  regenerateRain: function() {
+    const anim = this.animations[this.currentAnimIndex];
+    if (!anim || anim.type !== 'rain') return;
+    anim.params.rainDrops = this.generateRainDrops();
+    this.recalculateAnimation(anim);
+    this.drawAnim();
+  },
+
+  resetRadarAngles: function() {
+    const anim = this.animations[this.currentAnimIndex];
+    if (!anim || anim.type !== 'radar') return;
+    anim.params.startAngle = 0;
+    anim.params.stopAngle = 360;
+    this.recalculateAnimation(anim);
+    this.drawRadarAngleWidget();
+    this.drawAnim();
+  },
+
+  initRadarAngleWidget: function() {
+    const canvas = document.getElementById('radar-angle-canvas');
+    if (!canvas) return;
+
+    const getAngleDeg = (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const cx = rect.width / 2;
+      const cy = rect.height / 2;
+      const dx = (e.clientX - rect.left) - cx;
+      const dy = (e.clientY - rect.top) - cy;
+      let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+      if (deg < 0) deg += 360;
+      return deg;
+    };
+
+    const angleDiff = (a, b) => {
+      let d = Math.abs((a % 360) - (b % 360));
+      return d > 180 ? 360 - d : d;
+    };
+
+    canvas.onmousedown = (e) => {
+      const anim = this.animations[this.currentAnimIndex];
+      if (!anim || anim.type !== 'radar') return;
+      const deg = getAngleDeg(e);
+      const dStart = angleDiff(deg, anim.params.startAngle);
+      const dStop = angleDiff(deg, anim.params.stopAngle);
+      this.radarDragHandle = (dStart <= dStop) ? 'start' : 'stop';
+      this.startRadarPreviewFlash();
+      this.updateRadarHandleAngle(deg);
+    };
+
+    window.onmousemove = (e) => {
+      if (!this.radarDragHandle) return;
+      const deg = getAngleDeg(e);
+      this.updateRadarHandleAngle(deg);
+    };
+
+    window.onmouseup = () => {
+      if (this.radarDragHandle) {
+        this.radarDragHandle = null;
+        this.stopRadarPreviewFlash();
+        this.drawAnim();
+      }
+    };
+
+    this.drawRadarAngleWidget();
+  },
+
+  updateRadarHandleAngle: function(deg) {
+    const anim = this.animations[this.currentAnimIndex];
+    if (!anim || anim.type !== 'radar') return;
+    const rounded = Math.round(deg);
+    if (this.radarDragHandle === 'start') {
+      anim.params.startAngle = rounded;
+    } else if (this.radarDragHandle === 'stop') {
+      anim.params.stopAngle = (rounded === anim.params.startAngle) ? (rounded === 0 ? 360 : rounded) : rounded;
+    }
+    this.recalculateAnimation(anim);
+    this.drawRadarAngleWidget();
+    this.drawAnim();
+  },
+
+  drawRadarAngleWidget: function() {
+    const canvas = document.getElementById('radar-angle-canvas');
+    const anim = this.animations[this.currentAnimIndex];
+    if (!canvas || !anim || anim.type !== 'radar') return;
+
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width;
+    const h = canvas.height;
+    const cx = w / 2;
+    const cy = h / 2;
+    const r = Math.min(cx, cy) - 12;
+
+    const startDeg = anim.params.startAngle !== undefined ? anim.params.startAngle : 0;
+    const stopDeg = anim.params.stopAngle !== undefined ? anim.params.stopAngle : 360;
+    const startRad = (startDeg * Math.PI) / 180;
+    const stopRad = (stopDeg * Math.PI) / 180;
+    const isFull = Math.abs(stopDeg - startDeg) >= 359.5 || Math.abs(stopDeg - startDeg) < 0.5;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // Base dark circle
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Filled sweep sector
+    ctx.beginPath();
+    if (isFull) {
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    } else {
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, r, startRad, stopRad, false);
+      ctx.closePath();
+    }
+    ctx.fillStyle = 'rgba(59, 130, 246, 0.35)';
+    ctx.fill();
+
+    // Helper to draw grabber line + knob
+    const drawGrabber = (rad, color) => {
+      const ex = cx + Math.cos(rad) * r;
+      const ey = cy + Math.sin(rad) * r;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(ex, ey);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(ex, ey, 6, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = '#0b0f19';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    };
+
+    drawGrabber(startRad, '#34d399'); // Start = emerald
+    drawGrabber(stopRad, '#fbbf24');  // Stop = amber
+
+    // Center dot
+    ctx.beginPath();
+    ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+    ctx.fillStyle = '#f1f5f9';
+    ctx.fill();
+
+    const sLbl = document.getElementById('radar-start-lbl');
+    const eLbl = document.getElementById('radar-stop-lbl');
+    if (sLbl) sLbl.innerText = `${Math.round(startDeg)}°`;
+    if (eLbl) eLbl.innerText = `${Math.round(stopDeg)}°`;
+  },
+
+  drawAnim: function() {
+    const canvas = document.getElementById('pf-canvas-anim');
+    const ctx = canvas.getContext('2d');
+    if (!ctx || !this.img) return;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(this.img, 0, 0);
+
+    const baseRad = Math.max(6, canvas.width * this.CONST.RAD_PCT);
+    const activeAnim = this.animations[this.currentAnimIndex];
+
+    // Check if actively dragging a Radar Start/Stop handle for live flashing preview
+    let radarPreviewSet = null;
+    let radarFlashColor = null;
+    if (this.radarDragHandle && activeAnim && activeAnim.type === 'radar') {
+      const p = activeAnim.params || {};
+      const previewAngle = (this.radarDragHandle === 'start')
+        ? (p.startAngle !== undefined ? p.startAngle : 0)
+        : (p.stopAngle !== undefined ? p.stopAngle : 360);
+      radarPreviewSet = this.getRadarLampsAtAngle(activeAnim, previewAngle);
+      radarFlashColor = (this.radarDragHandle === 'start') ? '#34d399' : '#fbbf24';
+    }
+
+    this.mapped.lamps.forEach(l => {
+      if (l.x === 0 && l.y === 0) return;
+      let fill = this.CONST.COLORS.off;
+      let stroke = '#000';
+      let lineWidth = 1;
+
+      if (radarPreviewSet) {
+        if (radarPreviewSet.has(l.id)) {
+          if (this.radarPreviewFlashOn) {
+            fill = radarFlashColor;
+            stroke = (this.radarDragHandle === 'start') ? '#10b981' : '#f59e0b';
+            lineWidth = 2.5;
+          } else {
+            fill = 'rgba(40, 40, 40, 0.85)';
+            stroke = radarFlashColor;
+            lineWidth = 1.5;
+          }
+        }
+      } else if (this.currentAnimIndex > -1 && activeAnim) {
+        const byte = Math.floor(l.id / 8);
+        const bit = l.id % 8;
+        const isOn = (activeAnim.frames[this.currentFrame][byte] & (1 << bit));
+        if (isOn) fill = this.CONST.COLORS[l.color];
+      }
+
+      const r = baseRad * this.CONST.SIZES[l.size];
+      ctx.beginPath();
+      ctx.arc(l.x, l.y, r, 0, 2 * Math.PI);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = lineWidth;
+      ctx.stroke();
+    });
+
+    // Draw center crosshair for Radar / Center Out
+    if (activeAnim && (activeAnim.type === 'radar' || activeAnim.type === 'centerOut')) {
+      const cx = (activeAnim.params && activeAnim.params.centerX !== undefined) ? activeAnim.params.centerX : this.centerX;
+      const cy = (activeAnim.params && activeAnim.params.centerY !== undefined) ? activeAnim.params.centerY : this.centerY;
+      ctx.beginPath();
+      ctx.moveTo(cx - 20, cy);
+      ctx.lineTo(cx + 20, cy);
+      ctx.moveTo(cx, cy - 20);
+      ctx.lineTo(cx, cy + 20);
+      ctx.strokeStyle = this.settingCenter ? '#fff' : 'rgba(244, 63, 94, 0.75)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+
+    // Draw Manual Box / Circle drag preview
+    if (this.manualDrag) {
+      const d = this.manualDrag;
+      const strokeColor = d.subtract ? '#fb7185' : '#34d399';
+      const fillColor = d.subtract ? 'rgba(244, 63, 94, 0.18)' : 'rgba(16, 185, 129, 0.18)';
+      ctx.save();
+      ctx.strokeStyle = strokeColor;
+      ctx.fillStyle = fillColor;
+      ctx.lineWidth = Math.max(2, canvas.width * 0.003);
+      ctx.setLineDash([6, 4]);
+      if (d.mode === 'box') {
+        const rx = Math.min(d.startX, d.curX);
+        const ry = Math.min(d.startY, d.curY);
+        const rw = Math.abs(d.curX - d.startX);
+        const rh = Math.abs(d.curY - d.startY);
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.strokeRect(rx, ry, rw, rh);
+      } else if (d.mode === 'circle') {
+        const rad = Math.hypot(d.curX - d.startX, d.curY - d.startY);
+        ctx.beginPath();
+        ctx.arc(d.startX, d.startY, rad, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  },
+
+  // --- DOWNLOADS: STEP 4 ((project name).h) & STEP 5 (LampAnimations.h) ---
+  triggerDownload: function(filename, content, mimeType) {
+    const blob = new Blob([content], { type: mimeType || 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  },
+
+  downloadProjectH: function() {
+    this.generateLampDefinesFromModel();
+    this.generateSwitchDefinesFromModel();
+    this.generateSolDefinesFromModel();
+
+    const guard = `${this.projectName.toUpperCase().replace(/[^A-Z0-9_]/g, '_')}_H`;
+    let c = `#ifndef ${guard}\n#define ${guard}\n\n`;
+    c += `// Machine Definitions for ${this.projectName} (${this.systemType === 'bally_stern' ? 'Bally/Stern' : 'Williams'})\n\n`;
+
+    c += `// Lamps\n`;
+    c += document.getElementById('lamp-defs').value.trim() + '\n\n\n';
+
+    c += `// Switches\n`;
+    c += document.getElementById('sw-defs').value.trim() + '\n\n\n';
+
+    c += `// Solenoids\n`;
+    c += document.getElementById('sol-defs').value.trim() + '\n\n';
+
+    c += `#endif\n`;
+
+    this.triggerDownload(`${this.projectName}.h`, c, 'text/plain');
+    this.downloadedProjectH = true;
+    this.refreshLandingStatus();
+  },
+
+  downloadLampAnimationsH: function() {
+    const numAnims = Math.max(1, this.animations.length);
+    const steps = this.CONST.STEPS;
+    const bytes = this.CONST.BYTES;
+
+    let c = `#ifndef LAMP_ANIMATIONS_H\n\n`;
+    c += `#include "RPU_Config.h"\n`;
+    c += `#include "RPU.h"\n\n\n`;
+    c += `// Lamp animation arrays\n`;
+    c += `#define NUM_LAMP_ANIMATIONS       ${this.animations.length}\n`;
+    c += `#define LAMP_ANIMATION_STEPS      ${steps}\n`;
+    c += `#define NUM_LAMP_ANIMATION_BYTES  ${bytes}\n`;
+    c += `byte LampAnimations[${numAnims}][LAMP_ANIMATION_STEPS][NUM_LAMP_ANIMATION_BYTES] = {\n`;
+
+    if (this.animations.length === 0) {
+      c += `  // Placeholder empty animation\n  {\n`;
+      for (let f = 0; f < steps; f++) {
+        c += `    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}${f < steps - 1 ? ',' : ''} // lamps on = 0\n`;
+      }
+      c += `  }\n`;
+    } else {
+      this.animations.forEach((anim, i) => {
+        c += `  // ${anim.name} (index = ${i})\n  {\n`;
+        for (let f = 0; f < steps; f++) {
+          let lampsOn = 0;
+          const hexParts = [];
+          for (let b = 0; b < bytes; b++) {
+            const val = anim.frames[f][b];
+            for (let bit = 0; bit < 8; bit++) {
+              if (val & (1 << bit)) lampsOn++;
+            }
+            let h = val.toString(16).toUpperCase();
+            if (h.length < 2) h = '0' + h;
+            hexParts.push(`0x${h}`);
+          }
+          const comma = (f < steps - 1) ? ',' : ' ';
+          c += `    {${hexParts.join(', ')}}${comma} // lamps on = ${lampsOn}\n`;
+        }
+        c += `  }${i < this.animations.length - 1 ? ',' : ''}\n`;
+      });
+    }
+
+    c += `};\n\n\n`;
+    c += `void ShowLampAnimation(byte animationNum, unsigned long divisor, unsigned long baseTime, byte subOffset, boolean dim, boolean reverse = false, byte keepLampOn = 99) {\n  if (animationNum>=NUM_LAMP_ANIMATIONS) return;\n  \n  byte currentStep = (baseTime / divisor) % LAMP_ANIMATION_STEPS;\n  if (reverse) currentStep = (LAMP_ANIMATION_STEPS - 1) - currentStep;\n\n  byte curBitmask;\n  byte *currentLampOffsetByte = LampAnimations[animationNum][(currentStep + subOffset) % LAMP_ANIMATION_STEPS];\n  byte *currentLampByte = LampAnimations[animationNum][currentStep];\n\n  byte lampNum = 0;\n  for (int byteNum = 0; byteNum < NUM_LAMP_ANIMATION_BYTES; byteNum++) {\n    curBitmask = 0x01;\n    \n    for (byte bitNum = 0; bitNum < 8; bitNum++) {\n\n      byte lampOn = false;\n      lampOn = (*currentLampByte) & curBitmask;\n\n      // if there's a subOffset, turn off lights at that offset\n      if (subOffset) {\n        byte lampOff = true;\n        lampOff = (*currentLampOffsetByte) & curBitmask;\n        if (lampOff && lampNum != keepLampOn && !lampOn) RPU_SetLampState(lampNum, 0);\n      }\n\n      if (lampOn) RPU_SetLampState(lampNum, 1, dim);\n\n      curBitmask *= 2;\n      lampNum += 1;\n    }\n    currentLampByte += 1;\n    currentLampOffsetByte += 1;\n  }\n}\n\n\nvoid ShowLampAnimationSingleStep(byte animationNum, byte currentStep, byte *lampsToAvoid = NULL) {\n  if (animationNum>=NUM_LAMP_ANIMATIONS) return;\n  if (currentStep>=LAMP_ANIMATION_STEPS) return;\n\n  byte lampNum = 0;\n  byte *currentLampByte = LampAnimations[animationNum][currentStep];\n  byte *currentAvoidByte = lampsToAvoid;\n  byte curBitmask;\n  \n  for (int byteNum = 0; byteNum < NUM_LAMP_ANIMATION_BYTES; byteNum++) {\n    curBitmask = 0x01;\n    for (byte bitNum = 0; bitNum < 8; bitNum++) {\n\n      boolean avoidLamp = false;\n      if (currentAvoidByte!=NULL) {\n        if ((*currentAvoidByte) & curBitmask) avoidLamp = true;\n      }\n\n      if (!avoidLamp) RPU_SetLampState(lampNum, (*currentLampByte)&curBitmask);\n\n      lampNum += 1;\n      curBitmask *= 2;\n    }\n    currentLampByte += 1;\n    if (currentAvoidByte!=NULL) currentAvoidByte += 1;\n  }\n}\n\nvoid FlashAnimationSteps(byte animationNum, byte startStep, int flashSpeed) {\n  if (animationNum>=NUM_LAMP_ANIMATIONS) return;\n  if (startStep>=LAMP_ANIMATION_STEPS) return;\n  \n  byte lampNum = 0;\n  byte *currentLampByte = LampAnimations[animationNum][startStep];\n  byte curBitmask;\n  \n  lampNum = 0;\n  for (int byteNum = 0; byteNum < NUM_LAMP_ANIMATION_BYTES; byteNum++) {\n    curBitmask = 0x01;\n    for (byte bitNum = 0; bitNum < 8; bitNum++) {\n\n      if ((*currentLampByte)&curBitmask) RPU_SetLampState(lampNum, 1, 0, flashSpeed);\n\n      lampNum += 1;\n      curBitmask *= 2;\n    }\n    currentLampByte += 1;\n  }\n}\n\n\n#if defined(RPU_OS_USE_LAMP_OVERLAYS)\nvoid ShowAnimationStepOnOverlay(boolean lampsOnOverlay, byte animationNum, byte currentStep, byte *lampsToAvoid = NULL) {\n  if (animationNum>=NUM_LAMP_ANIMATIONS) return;\n  \n  byte *currentLampByte = LampAnimations[animationNum][currentStep];\n  byte *currentAvoidByte = lampsToAvoid;\n\n  for (int byteNum = 0; byteNum < NUM_LAMP_ANIMATION_BYTES; byteNum++) {\n    byte avoidedLampByte = *currentLampByte;\n    if (currentAvoidByte!=NULL) {\n      avoidedLampByte &= ~(*currentAvoidByte);\n      currentAvoidByte += 1;\n    }\n    RPU_AddLampByteToOverlay(lampsOnOverlay, byteNum, avoidedLampByte);\n    currentLampByte += 1;\n  }\n}\n\nvoid RemoveAnimationStepFromOverlay(boolean lampsOnOverlay, byte animationNum, byte currentStep, byte *lampsToAvoid = NULL) {\n  if (animationNum>=NUM_LAMP_ANIMATIONS) return;\n  \n  byte *currentLampByte = LampAnimations[animationNum][currentStep];\n  byte *currentAvoidByte = lampsToAvoid;\n\n  for (int byteNum = 0; byteNum < NUM_LAMP_ANIMATION_BYTES; byteNum++) {\n    byte avoidedLampByte = *currentLampByte;\n    if (currentAvoidByte!=NULL) {\n      avoidedLampByte &= ~(*currentAvoidByte);\n      currentAvoidByte += 1;\n    }\n    RPU_RemoveLampByteFromOverlay(lampsOnOverlay, byteNum, avoidedLampByte);\n    currentLampByte += 1;\n  }\n}\n#endif\n\n#define LAMP_ANIMATIONS_H\n#endif\n`;
+
+    this.triggerDownload('LampAnimations.h', c, 'text/plain');
+    this.downloadedAnimationsH = true;
+    this.refreshLandingStatus();
+  },
+
+  // --- LOAD / SAVE PROJECT (.TXT WITH COORDINATES & MIME DATA URI IMAGE) ---
+  toggleMenu: function() {
+    document.getElementById('session-dropdown').classList.toggle('show');
+  },
+
+  openSaveModal: function() {
+    document.getElementById('session-dropdown').classList.remove('show');
+    document.getElementById('save-filename-input').value = `${this.projectName}.txt`;
+    document.getElementById('modal-save').classList.remove('hidden');
+  },
+
+  closeSaveModal: function() {
+    document.getElementById('modal-save').classList.add('hidden');
+  },
+
+  confirmSaveSession: function() {
+    let fname = document.getElementById('save-filename-input').value.trim() || `${this.projectName}.txt`;
+    if (!fname.toLowerCase().endsWith('.txt')) fname += '.txt';
+
+    this.syncAllMappedArrays();
+
+    const data = {
+      version: 3,
+      projectName: this.projectName,
+      systemType: this.systemType,
+      lampNames: this.lampNames,
+      swNames: this.swNames,
+      solNames: this.solNames,
+      mapped: {
+        lamps: this.mapped.lamps.map(l => ({ id: l.id, name: l.name, x: l.x, y: l.y, color: l.color, size: l.size, skipped: l.skipped })),
+        switches: this.mapped.switches.map(s => ({ id: s.id, name: s.name, x: s.x, y: s.y, color: s.color, size: s.size, skipped: s.skipped })),
+        solenoids: this.mapped.solenoids.map(s => ({ id: s.id, name: s.name, x: s.x, y: s.y, color: s.color, size: s.size, skipped: s.skipped }))
+      },
+      playfieldImage: this.hasCustomImage ? this.imgDataUrl : null,
+      playfieldImageMime: this.hasCustomImage ? this.imgMimeType : null,
+      config: {
+        steps: this.CONST.STEPS,
+        center: { x: this.centerX, y: this.centerY }
+      },
+      animations: this.animations.map(a => ({
+        name: a.name,
+        type: a.type || 'blank',
+        params: a.params || {},
+        frames: a.frames.map(f => Array.from(f))
+      })),
+      downloadedProjectH: this.downloadedProjectH,
+      downloadedAnimationsH: this.downloadedAnimationsH
+    };
+
+    this.triggerDownload(fname, JSON.stringify(data, null, 2), 'text/plain');
+    this.closeSaveModal();
+  },
+
+  loadSession: function(input) {
+    if (!input.files[0]) return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const data = JSON.parse(e.target.result);
+
+        if (data.projectName) {
+          this.setProjectName(data.projectName);
+        }
+        if (data.systemType) {
+          document.getElementById('cfg-system-type').value = data.systemType;
+          this.setSystemType(data.systemType);
+        }
+
+        if (data.lampNames) {
+          this.lampNames = data.lampNames;
+        } else if (data.lampDefs) {
+          document.getElementById('lamp-defs').value = data.lampDefs;
+          this.parseLampDefines();
+        }
+        this.swNames = data.swNames || {};
+        this.solNames = data.solNames || {};
+
+        this.generateLampDefinesFromModel();
+        this.generateSwitchDefinesFromModel();
+        this.generateSolDefinesFromModel();
+        this.syncAllMappedArrays();
+
+        if (data.mapped) {
+          ['lamps', 'switches', 'solenoids'].forEach(cat => {
+            if (!data.mapped[cat]) return;
+            data.mapped[cat].forEach(saved => {
+              const target = this.mapped[cat].find(i => i.id === saved.id);
+              if (target) {
+                target.x = saved.x || 0;
+                target.y = saved.y || 0;
+                target.color = saved.color || target.color;
+                target.size = saved.size || 'medium';
+                target.skipped = !!saved.skipped;
+              }
+            });
+            const firstUnmapped = this.mapped[cat].findIndex(i => i.x === 0 && i.y === 0 && !i.skipped);
+            this.currentMapIdx[cat] = (firstUnmapped === -1) ? this.mapped[cat].length : firstUnmapped;
+          });
+        } else if (data.lamps) {
+          data.lamps.forEach(saved => {
+            const target = this.mapped.lamps.find(i => i.id === saved.id);
+            if (target) {
+              target.x = saved.x || 0;
+              target.y = saved.y || 0;
+              target.color = saved.color || 'yellow';
+              target.size = saved.size || 'medium';
+            }
+          });
+        }
+
+        const steps = (data.config && data.config.steps) || 24;
+        document.getElementById('cfg-steps').value = steps;
+        this.CONST.STEPS = parseInt(steps, 10);
+        document.getElementById('scrubber').max = this.CONST.STEPS - 1;
+
+        if (data.config && data.config.center) {
+          this.centerX = data.config.center.x || 0;
+          this.centerY = data.config.center.y || 0;
+        }
+
+        if (data.animations) {
+          this.animations = data.animations.map(a => ({
+            name: a.name,
+            type: a.type || 'blank',
+            params: a.params || this.getDefaultAnimParams(a.type || 'blank'),
+            frames: a.frames.map(f => new Uint8Array(f))
+          }));
+          this.selectAnim(this.animations.length > 0 ? 0 : -1);
+        } else {
+          this.animations = [];
+          this.selectAnim(-1);
+        }
+
+        this.downloadedProjectH = !!data.downloadedProjectH;
+        this.downloadedAnimationsH = !!data.downloadedAnimationsH;
+
+        if (data.playfieldImage) {
+          const img = new Image();
+          img.onload = () => {
+            this.rawImg = img;
+            this.rawImgDataUrl = data.playfieldImage;
+            this.img = img;
+            this.imgDataUrl = data.playfieldImage;
+            this.hasCustomImage = true;
+            const mimeMatch = data.playfieldImage.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+            this.imgMimeType = data.playfieldImageMime || (mimeMatch ? mimeMatch[1] : 'image/png');
+            this.cropRect = { x: 0, y: 0, w: img.width, h: img.height };
+            this.updateCropInputsUI();
+
+            document.getElementById('crop-controls-box').classList.remove('hidden');
+            document.getElementById('btn-revert-raw').classList.add('hidden');
+            const statusEl = document.getElementById('img-status-text');
+            statusEl.innerText = `Loaded from project file (${img.width}x${img.height}, ${this.imgMimeType})`;
+            statusEl.style.color = 'var(--emerald-400)';
+
+            if (this.currentPage === 'mapping') {
+              this.setupMapCanvas();
+              this.drawMap();
+            } else if (this.currentPage === 'animation') {
+              this.setupAnimCanvas();
+              this.drawAnim();
+            }
+            this.refreshLandingStatus();
+          };
+          img.src = data.playfieldImage;
+        }
+
+        document.getElementById('session-dropdown').classList.remove('show');
+        input.value = '';
+        this.refreshLandingStatus();
+        this.showToast(`Project "${this.projectName}" loaded!`, 'success');
+      } catch (err) {
+        this.showToast('Error loading project file: ' + err, 'error');
+      }
+    };
+    reader.readAsText(input.files[0]);
+  },
+
+  copyText: function(elId, btnEl) {
+    const copyText = document.getElementById(elId);
+    copyText.select();
+    copyText.setSelectionRange(0, 99999);
+    try {
+      document.execCommand('copy');
+      if (btnEl) {
+        const original = btnEl.innerText;
+        btnEl.innerText = 'Copied!';
+        setTimeout(() => btnEl.innerText = original, 1000);
+      }
+    } catch (e) {
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(copyText.value);
+      }
+    }
+  }
+};
+
+window.onclick = function(event) {
+  if (!event.target.matches('.drop-btn')) {
+    const dropdowns = document.getElementsByClassName('dropdown-content');
+    for (let i = 0; i < dropdowns.length; i++) {
+      if (dropdowns[i].classList.contains('show')) {
+        dropdowns[i].classList.remove('show');
+      }
+    }
+  }
+};
+
+app.initData();
+</script>
+</body>
+</html>
