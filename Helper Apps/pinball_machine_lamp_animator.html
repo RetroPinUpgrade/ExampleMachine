@@ -3071,6 +3071,37 @@ const app = {
     }
   },
 
+  skipItem: function() {
+    const cat = this.mapCategory;
+    const items = this.mapped[cat];
+    const selIdx = this.selectedMapIdx[cat];
+    if (!items || !items[selIdx]) return;
+
+    items[selIdx].x = 0;
+    items[selIdx].y = 0;
+    items[selIdx].skipped = true;
+
+    const firstUnmapped = items.findIndex(i => i.x === 0 && i.y === 0 && !i.skipped);
+    this.currentMapIdx[cat] = (firstUnmapped === -1) ? items.length : firstUnmapped;
+
+    let nextBelow = -1;
+    for (let i = selIdx + 1; i < items.length; i++) {
+      if (items[i].x === 0 && items[i].y === 0 && !items[i].skipped) {
+        nextBelow = i;
+        break;
+      }
+    }
+
+    if (nextBelow !== -1) {
+      this.selectItemForEdit(nextBelow);
+    } else {
+      document.getElementById('btn-confirm-edit').classList.add('hidden');
+      this.updateMapStatusUI();
+      this.renderMappedList();
+      this.drawMap();
+    }
+  },
+
   undoLastMap: function() {
     const cat = this.mapCategory;
     const items = this.mapped[cat];
@@ -3288,7 +3319,9 @@ const app = {
 
     this.animations.push(anim);
     this.closeCreateAnimModal();
+    if (this.isPlaying) this.togglePlay();
     this.selectAnim(this.animations.length - 1);
+    this.scrub(0);
   },
 
   recalculateAnimation: function(anim) {
