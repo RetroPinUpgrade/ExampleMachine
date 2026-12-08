@@ -26,7 +26,7 @@
 #define DEBUG_MESSAGES  1
 
 #if (DEBUG_MESSAGES==1)
-//#define DEBUG_SHOW_LOOPS_PER_SECOND
+#define DEBUG_SHOW_LOOPS_PER_SECOND
 #endif
 
 #ifdef RPU_SIMPLIFY_DISPLAY_FOR_7VOLUTION
@@ -544,15 +544,11 @@ void QueueDIAGNotification(unsigned short notificationNum) {
 // This function only needs to be updated if the display
 // numbers (in test mode) don't match the indices.
 // In most games, the operator friendly numbers are just
-// the display numbers + 1
-// I'm doing this as a function instead of an array because 
-// memory is short and spending 44 bytes on a converstion array
-// seems wasteful when the board has tons and tons of code space.
-// There's a way to store this data in code space and then convert
-// it when needed, but that's slow compared to this (ugly) method.
+// the internal indices + 1. So if the Operator Menu is displaying
+// a "1", then this function should return a 0.
 byte LampConvertDisplayNumberToIndex(byte displayNumber) {
 
-  if (displayNumber<60) return displayNumber + 1;
+  if (displayNumber<=60) return displayNumber - 1;
   return OPERATOR_MENU_VALUE_OUT_OF_RANGE;
 }
 
@@ -618,7 +614,6 @@ byte SolenoidConvertDisplayNumberToTestStrength(byte displayNumber) {
 
 
 
-
 ////////////////////////////////////////////////////////////////////////////
 //
 //  Setup
@@ -634,7 +629,9 @@ void setup() {
   if (DEBUG_MESSAGES) {
     // If debug is on, set up the Serial port for communication
     Serial.begin(115200);
+    delay(500);
     Serial.write("Starting\n");
+    delay(500);
   }
 
   // Set up the Audio handler in order to play boot messages
@@ -655,6 +652,17 @@ void setup() {
 
 #endif
 
+  if (RPU_GetDiagnosticsPin()) {
+    if (DEBUG_MESSAGES) Serial.write("Diagnostics Requested\n");
+#ifdef RPU_INCLUDE_BOARD_DIAGNOSTICS
+    extern void RunBallyMPUDiagnostics();
+    RunBallyMPUDiagnostics();
+#else
+    if (DEBUG_MESSAGES) Serial.write("Diagnostics Not Supported by Build -- Check RPU_Config.h\n");
+#endif
+    while (1);
+  }
+
   // Set up the chips and interrupts
   unsigned long initResult = 0;
   if (DEBUG_MESSAGES) Serial.write("Initializing MPU\n");
@@ -662,7 +670,7 @@ void setup() {
   // If the hardware has the ability to switch on the Credit/Reset button (requires Rev 4 or greater)
   // then that can be used to choose Original or New code. Otherwise, the hardware switch
   // will choose Original if open, and New if closed
-  initResult = RPU_InitializeMPU(   RPU_CMD_BOOT_ORIGINAL_IF_CREDIT_RESET | RPU_CMD_BOOT_ORIGINAL_IF_NOT_SWITCH_CLOSED |
+  initResult = RPU_InitializeMPU(   /*RPU_CMD_BOOT_ORIGINAL_IF_CREDIT_RESET | */RPU_CMD_BOOT_ORIGINAL_IF_NOT_SWITCH_CLOSED |
                                     RPU_CMD_INIT_AND_RETURN_EVEN_IF_ORIGINAL_CHOSEN | RPU_CMD_PERFORM_MPU_TEST, SW_CREDIT_RESET);
 
   if (DEBUG_MESSAGES) {
@@ -682,6 +690,8 @@ void setup() {
   if (initResult & RPU_RET_DIAGNOSTIC_REQUESTED) {
     QueueDIAGNotification(SOUND_EFFECT_DIAG_STARTING_DIAGNOSTICS);
     // Run diagnostics here:
+    //RunBallyMPUDiagnostics();
+    while (1);
   }
 
   if (initResult & RPU_RET_ORIGINAL_CODE_REQUESTED) {
@@ -1585,139 +1595,6 @@ void AlertPlayerUp() {
   QueueNotification(SOUND_EFFECT_VP_PLAYER_1_UP + CurrentPlayer, 1);
 }
 
-
-
-
-////////////////////////////////////////////////////////////////////////////
-//
-//  Diagnostics Mode
-//
-////////////////////////////////////////////////////////////////////////////
-
-int RunDiagnosticsMode(int curState, boolean curStateChanged) {
-
-  int returnState = curState;
-
-  if (curStateChanged) {
-
-    /*
-        char buf[256];
-        boolean errorSeen;
-
-        Serial.write("Testing Volatile RAM at IC13 (0x0000 - 0x0080): writing & reading... ");
-        Serial.write("3 ");
-        delay(500);
-        Serial.write("2 ");
-        delay(500);
-        Serial.write("1 \n");
-        delay(500);
-        errorSeen = false;
-        for (byte valueCount=0; valueCount<0xFF; valueCount++) {
-          for (unsigned short address=0x0000; address<0x0080; address++) {
-            RPU_DataWrite(address, valueCount);
-          }
-          for (unsigned short address=0x0000; address<0x0080; address++) {
-            byte readValue = RPU_DataRead(address);
-            if (readValue!=valueCount) {
-              sprintf(buf, "Write/Read failure at address=0x%04X (expected 0x%02X, read 0x%02X)\n", address, valueCount, readValue);
-              Serial.write(buf);
-              errorSeen = true;
-            }
-            if (errorSeen) break;
-          }
-          if (errorSeen) break;
-        }
-        if (errorSeen) {
-          Serial.write("!!! Error in Volatile RAM\n");
-        }
-
-        Serial.write("Testing Volatile RAM at IC16 (0x0080 - 0x0100): writing & reading... ");
-        Serial.write("3 ");
-        delay(500);
-        Serial.write("2 ");
-        delay(500);
-        Serial.write("1 \n");
-        delay(500);
-        errorSeen = false;
-        for (byte valueCount=0; valueCount<0xFF; valueCount++) {
-          for (unsigned short address=0x0080; address<0x0100; address++) {
-            RPU_DataWrite(address, valueCount);
-          }
-          for (unsigned short address=0x0080; address<0x0100; address++) {
-            byte readValue = RPU_DataRead(address);
-            if (readValue!=valueCount) {
-              sprintf(buf, "Write/Read failure at address=0x%04X (expected 0x%02X, read 0x%02X)\n", address, valueCount, readValue);
-              Serial.write(buf);
-              errorSeen = true;
-            }
-            if (errorSeen) break;
-          }
-          if (errorSeen) break;
-        }
-        if (errorSeen) {
-          Serial.write("!!! Error in Volatile RAM\n");
-        }
-
-        // Check the CMOS RAM to see if it's operating correctly
-        errorSeen = false;
-        Serial.write("Testing CMOS RAM: writing & reading... ");
-        Serial.write("3 ");
-        delay(500);
-        Serial.write("2 ");
-        delay(500);
-        Serial.write("1 \n");
-        delay(500);
-        for (byte valueCount=0; valueCount<0x10; valueCount++) {
-          for (unsigned short address=0x0100; address<0x0200; address++) {
-            RPU_DataWrite(address, valueCount);
-          }
-          for (unsigned short address=0x0100; address<0x0200; address++) {
-            byte readValue = RPU_DataRead(address);
-            if ((readValue&0x0F)!=valueCount) {
-              sprintf(buf, "Write/Read failure at address=0x%04X (expected 0x%02X, read 0x%02X)\n", address, valueCount, (readValue&0x0F));
-              Serial.write(buf);
-              errorSeen = true;
-            }
-            if (errorSeen) break;
-          }
-          if (errorSeen) break;
-        }
-
-        if (errorSeen) {
-          Serial.write("!!! Error in CMOS RAM\n");
-        }
-
-
-        // Check the ROMs
-        Serial.write("CMOS RAM dump... ");
-        Serial.write("3 ");
-        delay(500);
-        Serial.write("2 ");
-        delay(500);
-        Serial.write("1 \n");
-        delay(500);
-        for (unsigned short address=0x0100; address<0x0200; address++) {
-          if ((address&0x000F)==0x0000) {
-            sprintf(buf, "0x%04X:  ", address);
-            Serial.write(buf);
-          }
-      //      RPU_DataWrite(address, address&0xFF);
-          sprintf(buf, "0x%02X ", RPU_DataRead(address));
-          Serial.write(buf);
-          if ((address&0x000F)==0x000F) {
-            Serial.write("\n");
-          }
-        }
-
-    */
-
-    //    RPU_EnableSolenoidStack();
-    //    RPU_SetDisableFlippers(false);
-
-  }
-
-  return returnState;
-}
 
 
 
@@ -3102,7 +2979,8 @@ void loop() {
     } else if (MachineState == MACHINE_STATE_ATTRACT) {
       newMachineState = RunAttractMode(MachineState, MachineStateChanged);
     } else if (MachineState == MACHINE_STATE_DIAGNOSTICS) {
-      newMachineState = RunDiagnosticsMode(MachineState, MachineStateChanged);
+      //newMachineState = RunDiagnosticsMode(MachineState, MachineStateChanged);
+      newMachineState = MACHINE_STATE_ATTRACT;
     } else {
       newMachineState = RunGamePlayMode(MachineState, MachineStateChanged);
     }  

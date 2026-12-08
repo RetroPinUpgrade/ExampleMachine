@@ -352,6 +352,8 @@ TimedSoundEntry TimedSoundStack[TIMED_SOUND_STACK_SIZE] = {0, 0, 0, 0};
 #error "ATMega requires RPU_OS_HARDWARE_REV of 3, check RPU_Config.h and adjust settings"
 #endif
 
+#define RPU_DIAGNOSTIC_PIN 0xFF
+
 // Rev 1 or 2
 void RPU_DataWrite(int address, byte data) {
 
@@ -458,6 +460,68 @@ byte RPU_DataRead(int address) {
   return inputData;
 }
 
+
+// Rev 1 or 2 - Slow read for worst-case 650 ns 5101 CMOS RAM
+byte RPU_DataReadSlow(int address) {
+
+  // Set data pins to input
+  // Make pins 5-7 input
+  DDRD = DDRD & 0x1F;
+  // Make pins 8-12 input
+  DDRB = DDRB & 0xE0;
+
+  // Set R/W to HIGH
+  DDRD = DDRD | 0x08;
+  PORTD = (PORTD | 0x08);
+
+  // Set up address lines
+  PORTC = (PORTC & 0xE0) | address;
+
+  // Prevent Timer0 ISR from delaying the sample past PHI2 falling edge
+  uint8_t oldSREG = SREG;
+  cli();
+
+  // Wait for a falling edge of the clock
+  while ((PIND & 0x10));
+
+  // Pulse VMA over one clock cycle
+  // Set VMA ON
+  PORTC = PORTC | 0x20;
+
+  // Wait a full clock cycle to make sure data lines are ready
+  // Wait while clock is low
+  while (!(PIND & 0x10));
+
+  // Wait for a falling edge of the clock
+  while ((PIND & 0x10));
+
+  // Wait while clock is low (exits ~125-200 ns after PHI2 rising edge)
+  while (!(PIND & 0x10));
+
+  // Delay ~562.5 ns (9 cycles at 16 MHz) so PIND/PINB sample at ~700-760 ns
+  __asm__ __volatile__(
+    "nop\n\t""nop\n\t""nop\n\t"
+    "nop\n\t""nop\n\t""nop\n\t"
+    "nop\n\t""nop\n\t""nop\n\t"
+  );
+
+  byte inputData = (PIND >> 5) | (PINB << 3);
+
+  // Set VMA OFF
+  PORTC = PORTC & 0xDF;
+
+  // Restore interrupt state
+  SREG = oldSREG;
+
+  // Set R/W to LOW
+  PORTD = (PORTD & 0xF7);
+
+  // Clear address lines
+  PORTC = (PORTC & 0xE0);
+
+  return inputData;
+}
+
 #elif (RPU_OS_HARDWARE_REV==3)
 
 // Rev 3 connections
@@ -470,6 +534,7 @@ byte RPU_DataRead(int address) {
 // Pin D14 = HALT
 // Pin D15 = D7
 // Pin D16-30 = A0-A14
+#define RPU_DIAGNOSTIC_PIN 0xFF
 
 #if defined(__AVR_ATmega328P__)
 #error "RPU_OS_HARDWARE_REV 3 requires ATMega2560, check RPU_Config.h and adjust settings"
@@ -582,6 +647,77 @@ byte RPU_DataRead(int address) {
 
   // Set VMA OFF
   PORTG = PORTG & 0xDF;
+
+  // Set R/W to LOW
+  PORTE = (PORTE & 0xF7);
+
+  // Unset address lines
+  PORTH = (PORTH & 0xFC);
+  PORTD = (PORTD & 0xF0);
+  PORTA = 0;
+  PORTC = (PORTC & 0x3F);
+
+  return inputData;
+}
+
+// Rev 3 - Slow read for worst-case 650 ns 5101 CMOS RAM
+byte RPU_DataReadSlow(int address) {
+
+  // Set data pins to input
+  DDRH = DDRH & 0x87;
+  DDRB = DDRB & 0x8F;
+  DDRJ = DDRJ & 0xFE;
+
+  // Set R/W to HIGH
+  DDRE = DDRE | 0x08;
+  PORTE = (PORTE | 0x08);
+
+  // Set up address lines
+  PORTH = (PORTH & 0xFC) | ((address & 0x0001) << 1) | ((address & 0x0002) >> 1); // A0-A1
+  PORTD = (PORTD & 0xF0) | ((address & 0x0004) << 1) | ((address & 0x0008) >> 1) | ((address & 0x0010) >> 3) | ((address & 0x0020) >> 5); // A2-A5
+  PORTA = ((address & 0x3FC0) >> 6); // A6-A13
+  PORTC = (PORTC & 0x3F) | ((address & 0x4000) >> 7) | ((address & 0x8000) >> 9); // A14-A15
+
+  // Prevent Timer0 ISR from delaying the sample past PHI2 falling edge
+  uint8_t oldSREG = SREG;
+  cli();
+
+  // Wait until clock is high and then 
+  // move on after falling edge
+  while (!(PINE & 0x20));
+  while ((PINE & 0x20));
+
+  // Pulse VMA over one clock cycle
+  // Set VMA ON
+  PORTG = PORTG | 0x20;
+
+  // Wait a full clock cycle to make sure data lines are ready
+  // Wait while clock is low
+  while (!(PINE & 0x20));
+
+  // Wait for a falling edge of the clock
+  while ((PINE & 0x20));
+
+  // Wait while clock is low (exits ~125-200 ns after PHI2 rising edge)
+  while (!(PINE & 0x20));
+
+  // Delay ~562.5 ns (9 cycles at 16 MHz) so PINH/PINB/PINJ sample at ~700-760 ns
+  __asm__ __volatile__(
+    "nop\n\t""nop\n\t""nop\n\t"
+    "nop\n\t""nop\n\t""nop\n\t"
+    "nop\n\t""nop\n\t""nop\n\t"
+  );
+
+  byte inputData;
+  inputData = (PINH & 0x78) >> 3;
+  inputData |= (PINB & 0x70);
+  inputData |= PINJ << 7;
+
+  // Set VMA OFF
+  PORTG = PORTG & 0xDF;
+
+  // Restore interrupt state
+  SREG = oldSREG;
 
   // Set R/W to LOW
   PORTE = (PORTE & 0xF7);
@@ -768,6 +904,84 @@ byte RPU_DataRead(int address) {
   return inputData;
 }
 
+// REVISION 4 HARDWARE - Slow read for worst-case 650 ns 5101 CMOS RAM
+byte RPU_DataReadSlow(int address) {
+
+  // Set data pins to input
+  DDRA = 0x00;
+
+  // Set R/W to HIGH
+  DDRE = DDRE | 0x20;
+  PORTE = (PORTE | 0x20);
+
+  // Set up address lines
+  PORTF = (byte)(address & 0x00FF);
+  PORTK = (byte)(address / 256);
+
+  // Prevent Timer0 ISR from delaying the PINA sample past PHI2 falling edge
+  uint8_t oldSREG = SREG;
+  cli();
+
+  if (UsesM6800Processor) {
+    // Wait for a falling edge of the clock
+    while (!(PING & 0x04));
+    while ((PING & 0x04));
+  } else {
+    // Set clock low
+    PORTG &= ~0x04;
+  }
+
+  // Pulse VMA over one clock cycle
+  // Set VMA ON
+  PORTG = PORTG | 0x02;
+
+  if (UsesM6800Processor) {
+    // Wait while clock is low
+    while (!(PING & 0x04));
+
+    // Wait for a falling edge of the clock
+    while ((PING & 0x04));
+
+    // Wait while clock is low (exits ~125-200 ns after PHI2 rising edge)
+    while (!(PING & 0x04));
+
+    // Delay ~562.5 ns (9 cycles at 16 MHz) so PINA samples at ~700-760 ns
+    __asm__ __volatile__(
+      "nop\n\t""nop\n\t""nop\n\t"
+      "nop\n\t""nop\n\t""nop\n\t"
+      "nop\n\t""nop\n\t""nop\n\t"
+    );
+  } else {
+    // Set clock high
+    PORTG |= 0x04;
+
+    // Set clock low
+    PORTG &= ~0x04;
+
+    // Set clock high and hold for 1 us before sampling
+    PORTG |= 0x04;
+    delayMicroseconds(1);
+  }
+
+  byte inputData = PINA;
+
+  // Set VMA OFF
+  PORTG = PORTG & 0xFD;
+
+  // Restore interrupt state
+  SREG = oldSREG;
+
+  // Set R/W to LOW
+  PORTE = (PORTE & 0xDF);
+
+  // Unset address lines
+  PORTF = 0x00;
+  PORTK = 0x00;
+
+  return inputData;
+}
+
+
 #elif (RPU_OS_HARDWARE_REV==100)
 
 #if defined(__AVR_ATmega328P__)
@@ -912,6 +1126,63 @@ byte RPU_DataRead(int address) {
 
   return inputData;
 }
+
+
+// REV 100 HARDWARE - Slow read for worst-case 650 ns 5101 CMOS RAM
+byte RPU_DataReadSlow(int address) {
+
+  // Set data pins to input
+  DDRH = DDRH & 0x87;
+  DDRB = DDRB & 0x8F;
+  DDRJ = DDRJ & 0xFE;
+
+  // Set R/W to HIGH
+  DDRE = DDRE | 0x08;
+  PORTE = (PORTE | 0x08);
+
+  // Set up address lines
+  PORTH = (PORTH & 0xFC) | ((address & 0x0001) << 1) | ((address & 0x0002) >> 1); // A0-A1
+  PORTD = (PORTD & 0xF0) | ((address & 0x0004) << 1) | ((address & 0x0008) >> 1) | ((address & 0x0010) >> 3) | ((address & 0x0020) >> 5); // A2-A5
+  PORTA = ((address & 0x3FC0) >> 6); // A6-A13
+  PORTC = (PORTC & 0x3F) | ((address & 0x4000) >> 7) | ((address & 0x8000) >> 9); // A14-A15
+
+  // Set clock low
+  PORTE &= ~0x20;
+
+  // Pulse VMA over one clock cycle
+  // Set VMA ON
+  PORTG = PORTG | 0x20;
+
+  // Set clock high
+  PORTE |= 0x20;
+
+  // Set clock low
+  PORTE &= ~0x20;
+
+  // Set clock high and hold for 1 us before sampling
+  PORTE |= 0x20;
+  delayMicroseconds(1);
+
+  byte inputData;
+  inputData = (PINH & 0x78) >> 3;
+  inputData |= (PINB & 0x70);
+  inputData |= PINJ << 7;
+
+  // Set VMA OFF
+  PORTG = PORTG & 0xDF;
+
+  // Set R/W to LOW
+  PORTE = (PORTE & 0xF7);
+
+  // Unset address lines
+  PORTH = (PORTH & 0xFC);
+  PORTD = (PORTD & 0xF0);
+  PORTA = 0;
+  PORTC = (PORTC & 0x3F);
+
+  return inputData;
+}
+
 
 #elif (RPU_OS_HARDWARE_REV==101) || (RPU_OS_HARDWARE_REV==102)
 
@@ -1071,6 +1342,84 @@ byte RPU_DataRead(int address) {
 
   // Set VMA OFF
   PORTG = PORTG & 0xFD;
+
+  // Set R/W to LOW
+  PORTE = (PORTE & 0xDF);
+
+  // Unset address lines
+  PORTF = 0x00;
+  PORTK = 0x00;
+
+  return inputData;
+}
+
+// REVISION 101/102 HARDWARE - Slow read for worst-case 650 ns 5101 CMOS RAM
+byte RPU_DataReadSlow(int address) {
+
+  // Set data pins to input
+  DDRA = 0x00;
+
+  // Set R/W to HIGH
+  DDRE = DDRE | 0x20;
+  PORTE = (PORTE | 0x20);
+
+  // Set up address lines
+  PORTF = (byte)(address & 0x00FF);
+  PORTK = (byte)(address / 256);
+
+  // Prevent Timer0 ISR from delaying the PINA sample past PHI2 falling edge
+  uint8_t oldSREG = SREG;
+  cli();
+
+  if (UsesM6800Processor) {
+    // Wait until clock is high and then 
+    // move on after falling edge
+    while (!(PING & 0x04));
+    while ((PING & 0x04));
+  } else {
+    // Set clock low
+    PORTG &= ~0x04;
+  }
+
+  // Pulse VMA over one clock cycle
+  // Set VMA ON
+  PORTG = PORTG | 0x02;
+
+  if (UsesM6800Processor) {
+    // Wait while clock is low
+    while (!(PING & 0x04));
+
+    // Wait for a falling edge of the clock
+    while ((PING & 0x04));
+
+    // Wait while clock is low (exits ~125-200 ns after PHI2 rising edge)
+    while (!(PING & 0x04));
+
+    // Delay ~562.5 ns (9 cycles at 16 MHz) so PINA samples at ~700-760 ns
+    __asm__ __volatile__(
+      "nop\n\t""nop\n\t""nop\n\t"
+      "nop\n\t""nop\n\t""nop\n\t"
+      "nop\n\t""nop\n\t""nop\n\t"
+    );
+  } else {
+    // Set clock high
+    PORTG |= 0x04;
+
+    // Set clock low
+    PORTG &= ~0x04;
+
+    // Set clock high and hold for 1 us before sampling
+    PORTG |= 0x04;
+    delayMicroseconds(1);
+  }
+
+  byte inputData = PINA;
+
+  // Set VMA OFF
+  PORTG = PORTG & 0xFD;
+
+  // Restore interrupt state
+  SREG = oldSREG;
 
   // Set R/W to LOW
   PORTE = (PORTE & 0xDF);
@@ -1367,7 +1716,7 @@ unsigned long RPU_TestPIAs() {
   if (piaResult != 0x34) piaErrors |= RPU_RET_PIA_4_ERROR;
 #else
   if (piaResult != 0x3C) piaErrors |= RPU_RET_PIA_4_ERROR;
-#endif
+#endif  
 
 #if (RPU_MPU_ARCHITECTURE==13)
   piaResult = RPU_DataRead(PIA_SOUND_COMMA_CONTROL_A);
@@ -4750,6 +5099,19 @@ unsigned long RPU_InitializeMPUArch10ThroughLISY(unsigned long initOptions, byte
 #if (DEBUG_MESSAGES==1)
 unsigned long LastSwitchReport = 0;
 #endif
+
+boolean RPU_GetDiagnosticsPin() {
+
+#ifdef RPU_DIAGNOSTIC_PIN  
+  if (RPU_DIAGNOSTIC_PIN!=0xFF) {
+    pinMode(RPU_DIAGNOSTIC_PIN, INPUT);
+    if (digitalRead(RPU_DIAGNOSTIC_PIN) == 1) return true;
+  }
+#endif
+
+  return false;
+}
+
 
 void RPU_Update(unsigned long currentTime) {
 

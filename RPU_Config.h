@@ -34,7 +34,7 @@
 // Hardware Rev 101 - first RPU CPU interposer release board
 // Hardware Rev 102 - second RPU (with display and WIFI socket)
 // Hardware Rev 200 - RPU on System Alpha
-#define RPU_OS_HARDWARE_REV   3
+#define RPU_OS_HARDWARE_REV   4
 
 // Available Architectures (0-9 is for B/S Boards, 10-19 is for W)
 //  RPU_MPU_ARCHITECTURE 1 = -17, -35, 100, 200, or compatible
@@ -68,13 +68,14 @@
 //#define RPU_OS_USE_WTYPE_1_SOUND
 //#define RPU_OS_USE_WTYPE_2_SOUND
 //#define RPU_OS_USE_W11_SOUND
-//#define RPU_OS_USE_LAMP_OVERLAYS
+#define RPU_OS_USE_LAMP_OVERLAYS
 #define RPU_STREAMLINED_IMMEDIATE_SOLENOIDS
 #define RPU_NUMBER_OF_PLAYERS_ALLOWED       4
 #define RPU_NUMBER_OF_PLAYER_DISPLAYS       4
 //#define RPU_BALLY_SIXTH_DISPLAY
 //#define RPU_SIMPLIFY_DISPLAY_FOR_7VOLUTION
 //#define RPU_OS_USE_ACCESSORY_LAMP_BOARD 
+#define RPU_INCLUDE_BOARD_DIAGNOSTICS
 
 // For Bally/Stern MPUs, using multiplexed lines
 // allows for sending 7 digits without updating 

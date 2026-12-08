@@ -211,6 +211,9 @@ void RPU_PlayW11Music(byte songNum);
 
 //   General Utility
 byte RPU_DataRead(int address);
+byte RPU_DataReadSlow(int address);
+void RPU_DataWrite(int address, byte data);
+boolean RPU_GetDiagnosticsPin();
 void RPU_Update(unsigned long currentTime);
 #if RPU_MPU_ARCHITECTURE>9
 void RPU_SetBoardLEDs(boolean LED1, boolean LED2, byte BCDValue = 0xFF);

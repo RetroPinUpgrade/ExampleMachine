@@ -811,20 +811,24 @@ void OperatorMenus::UpdateSelfTest(unsigned long currentTime) {
     }
   } else if (SubLevel==OPERATOR_MENU_TEST_DISPLAYS) {
 
-    if (!CycleTest) {
-      if (LastTestTime==0 || currentTime>(LastTestTime+100)) {
-        LastTestTime = currentTime;
-        LastTestValue += 1;
-        RPU_CycleAllDisplays(currentTime, LastTestValue, SavedValue);
-
-        if (LastTestValue>=TOTAL_DISPLAY_DIGITS) {
-          LastTestValue = 0;
-          SavedValue += 1;
-          if (SavedValue>9) SavedValue = 0;
-        }
-      }
+    if (DisplayTestCallback != NULL) {
+        LastTestValue = DisplayTestCallback(CycleTest ? 0 : 1, LastTestValue, SavedValue);
     } else {
-      RPU_CycleAllDisplays(currentTime, 0);
+      if (!CycleTest) {
+        if (LastTestTime==0 || currentTime>(LastTestTime+100)) {
+          LastTestTime = currentTime;
+          LastTestValue += 1;
+          RPU_CycleAllDisplays(currentTime, LastTestValue, SavedValue);
+
+          if (LastTestValue>=TOTAL_DISPLAY_DIGITS) {
+            LastTestValue = 0;
+            SavedValue += 1;
+            if (SavedValue>9) SavedValue = 0;
+          }
+        }
+      } else {
+        RPU_CycleAllDisplays(currentTime, 0);
+      }
     }
         
   } else if (SubLevel==OPERATOR_MENU_TEST_SOLENOIDS) {
@@ -897,12 +901,12 @@ void OperatorMenus::StartTestMode(unsigned long currentTime) {
     LastTestValue = 99;
   } else if (SubLevel==OPERATOR_MENU_TEST_DISPLAYS) {
     RPU_TurnOffAllLamps();
-    for (int count=0; count<4; count++) {
+    for (int count=0; count<(RPU_NUMBER_OF_PLAYER_DISPLAYS+1); count++) {
       RPU_SetDisplayBlank(count, RPU_OS_ALL_DIGITS_MASK);        
     }
     CycleTest = true;
     LastTestValue = 0;
-    RPU_CycleAllDisplays(currentTime, LastTestValue);
+    RPU_CycleAllDisplays(currentTime, LastTestValue, 0xFF);
   } else if (SubLevel==OPERATOR_MENU_TEST_SOLENOIDS) {
     for (byte count=0; count<RPU_NUMBER_OF_PLAYER_DISPLAYS; count++) {
       RPU_SetDisplayBlank(count, 0);
