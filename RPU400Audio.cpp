@@ -48,9 +48,13 @@ enum {
   CMD_MAIN_VOLUME = 0x05, CMD_GET_STATUS = 0x07, CMD_TRACK_VOLUME = 0x08, CMD_AMP_POWER = 0x09,
   CMD_TRACK_FADE = 0x0A, CMD_RESUME_ALL_SYNC = 0x0B, CMD_SAMPLERATE_OFFSET = 0x0C, CMD_TRACK_CONTROL_EX = 0x0D,
   CMD_SET_REPORTING = 0x0E, CMD_SET_TRIGGER_BANK = 0x0F,
-  CMD_PLAY_EX = 0x60, CMD_CLASS_GAIN = 0x61, CMD_DUCK_RULE = 0x62, CMD_STOP_CLASS = 0x65, CMD_SET_EVENTS_FLAGS = 0x66,
+  CMD_PLAY_EX = 0x60, CMD_CLASS_GAIN = 0x61, CMD_DUCK_RULE = 0x62, CMD_GET_SOUNDTRACK_FOLDERS = 0x64,
+  CMD_STOP_CLASS = 0x65, CMD_SET_EVENTS_FLAGS = 0x66, CMD_SET_SOUNDTRACK_FOLDER = 0x67, CMD_GET_NUM_LOOPS = 0x68,
+  CMD_GET_LOOP_POINTS = 0x69,
 };
-enum { RSP_VERSION_STRING = 0x81, RSP_SYSTEM_INFO = 0x82, RSP_STATUS = 0x83, RSP_TRACK_REPORT = 0x84, RSP_EVENT = 0x8A };
+enum { RSP_VERSION_STRING = 0x81, RSP_SYSTEM_INFO = 0x82, RSP_STATUS = 0x83, RSP_TRACK_REPORT = 0x84, RSP_EVENT = 0x8A,
+       RSP_SOUNDTRACK = 0x8B, RSP_LOOP_REPORT = 0x8C };
+const uint8_t EXAMPLE_PRIORITY = 200;    // RPU-SP plays a soundtrack's example as an SFX at 200
 // Track Control codes (0x03 / 0x0D)
 enum { TRK_PLAY_SOLO, TRK_PLAY_POLY, TRK_PAUSE, TRK_RESUME, TRK_STOP, TRK_LOOP_ON, TRK_LOOP_OFF, TRK_LOAD };
 // Sound classes (RPU-SP numbering). A WAV Trigger play is an SFX at priority 128.
@@ -114,6 +118,24 @@ queue_t fromPlayer;                      // core 1 -> 0: Note
 volatile bool started = false;
 volatile bool indexReady = false;        // core 1 has listed the card: present[] is good
 uint8_t present[MAX_TRACKS / 8 + 1];     // the card's tracks
+volatile uint8_t altCount = 0;           // AltSoundtrack folders (0x64 says one more: soundtrack 0)
+// soundtrack.ini's loops for the soundtrack playing (0x68 / 0x69)
+struct StoredLoop { uint16_t track; uint8_t loopNum, lpp; uint32_t a, b; };
+const int MAX_STORED_LOOPS = 128;
+StoredLoop loopTable[2][MAX_STORED_LOOPS];  // core 1 fills one while core 0 may read the other
+volatile uint16_t loopCount[2];
+volatile uint8_t loopLive = 0;           // the table core 0 reads (0x68 / 0x69)
+// 0x67 from core 0, which waits for it: switch soundtracks and/or find the soundtrack's preview
+struct FolderJob {
+  volatile uint8_t state;                // 0 idle, 1 for core 1, 2 done
+  uint8_t action, folder;
+  bool rebuild;                          // switch to it (core 0 has stopped every voice)
+  uint8_t kind;                          // the preview: 0 none, 1 track (play it as usual), 2 a file by its path
+  uint16_t track;
+  char path[48];
+};
+FolderJob folderJob;
+enum { ST_SWITCH = 0x01, ST_PASSTHROUGH = 0x02, ST_PREVIEW = 0x80 };
 volatile uint16_t trackCount = 0;        // how many (0x82)
 volatile uint32_t dropsIn = 0;
 
@@ -410,6 +432,53 @@ void stopClass(uint8_t cls, uint16_t ms) {
   }
 }
 
+// 0x67, RPU-SP's WAVFile_SetSoundtrackFolder. Core 1 reads the card, so core 0 hands it the job and waits for it
+// (a folder listing, at most a couple of seconds): the game's next packet sees the new soundtrack's tracks.
+uint8_t stFolder = 0;                    // core 0's idea of the soundtrack playing, and its passthrough
+bool stPassthrough = false;
+void setSoundtrack(uint8_t action, uint8_t folder) {
+  if (!indexReady || folder > altCount) return;
+  bool sw = action & ST_SWITCH, pass = action & ST_PASSTHROUGH;
+  bool rebuild = sw && (folder != stFolder || (folder && pass != stPassthrough));
+  if (sw) { stFolder = folder; stPassthrough = pass; }
+  if (!rebuild && !(action & ST_PREVIEW)) return;
+  if (rebuild) stopAll();                             // every voice, with its report, before the tracks change
+  folderJob.action = action; folderJob.folder = folder; folderJob.rebuild = rebuild;
+  __dmb();
+  folderJob.state = 1;
+  uint32_t t0 = millis();
+  while (folderJob.state != 2 && millis() - t0 < 2000) tight_loop_contents();
+  if (folderJob.state != 2) return;                   // core 1 is stuck: it'll finish it when it can
+  folderJob.state = 0;
+  takeNotes();                                        // the old voices' ends (all stale now)
+  if (folderJob.kind == 1) playEx(folderJob.track, CLASS_SFX, 0, 0, EXAMPLE_PRIORITY);
+  else if (folderJob.kind == 2) {
+    int v = voiceFor(CLASS_SFX, EXAMPLE_PRIORITY);
+    if (v >= 0) startOn(v, 0, CLASS_SFX, EXAMPLE_PRIORITY, 0, 0, folderJob.path);
+  }
+}
+
+// 0x68 / 0x69: soundtrack.ini's loops for a track
+void loopReport(uint16_t track, bool points, uint8_t index) {
+  const StoredLoop *table = loopTable[loopLive];
+  int n = loopCount[loopLive], count = 0;
+  for (int i = 0; i < n; i++) {
+    if (table[i].track != track) continue;
+    if (points && count == index) {
+      const StoredLoop &l = table[i];
+      uint8_t r[15] = {RSP_LOOP_REPORT, (uint8_t)track, (uint8_t)(track >> 8), 1, index, l.loopNum,
+                       (uint8_t)l.a, (uint8_t)(l.a >> 8), (uint8_t)(l.a >> 16), (uint8_t)(l.a >> 24),
+                       (uint8_t)l.b, (uint8_t)(l.b >> 8), (uint8_t)(l.b >> 16), (uint8_t)(l.b >> 24), l.lpp};
+      reply(r, 15);
+      return;
+    }
+    count++;
+  }
+  if (points) return;                                 // no such loop: no answer (as RPU-SP)
+  uint8_t r[5] = {RSP_LOOP_REPORT, (uint8_t)track, (uint8_t)(track >> 8), 0, (uint8_t)count};
+  reply(r, 5);
+}
+
 void fromGamePacket(const uint8_t *pkt, int len) {
   const uint8_t *m = pkt + 3;                         // command, then its data
   auto u16 = [&](int i) { return (uint16_t)(m[i] | m[i + 1] << 8); };
@@ -494,6 +563,12 @@ void fromGamePacket(const uint8_t *pkt, int len) {
       }
       break;
     case CMD_STOP_CLASS: if (len == 8) stopClass(m[1], u16(2)); break;
+    case CMD_GET_SOUNDTRACK_FOLDERS:
+      if (len == 5) { uint8_t r[2] = {RSP_SOUNDTRACK, (uint8_t)(altCount + 1)}; reply(r, 2); }
+      break;
+    case CMD_SET_SOUNDTRACK_FOLDER: if (len == 7) setSoundtrack(m[1], m[2]); break;
+    case CMD_GET_NUM_LOOPS: if (len == 7) loopReport(u16(1), false, 0); break;
+    case CMD_GET_LOOP_POINTS: if (len == 8) loopReport(u16(1), true, m[3]); break;
     case CMD_SET_EVENTS_FLAGS: if (len == 7 && m[2] < NUM_CLASSES) eventMask[m[2]] = m[1]; break;
     case CMD_SAMPLERATE_OFFSET:                       // not used (as RPU-SP)
     case CMD_SET_TRIGGER_BANK:
@@ -504,8 +579,6 @@ void fromGamePacket(const uint8_t *pkt, int len) {
 
 // ---------------------------------------------------------------- core 1: the player
 // opened by its place in its folder (the root, or this slot's folder): no name search
-struct TrackFile { uint16_t track; uint32_t dirIndex; bool inSlot; };
-std::vector<TrackFile> tracks;           // sorted by track
 
 struct Voice {
   bool active, paused, loop, eof, stopAfterFade;
@@ -597,20 +670,160 @@ int32_t voiceQ14(const Voice &vc) {
 // start of flash with QMI ATRANS0, whose base says which slot (pinnode-rpboot slots.h: games 1-6 at 0x300000 +
 // (N - 1) MB). A board without slots has ATRANS0 at its reset value (base 0): the root only.
 FsFile slotDir;
+char slotName[12];                       // "slot2" as on the card, "" without a slot folder
 int launchedSlot() {
   uint32_t base = (qmi_hw->atrans[0] & 0xFFFu) << 12;
   return base >= 0x300000 && base < 0x900000 ? 1 + (int)((base - 0x300000) >> 20) : 0;
 }
 void openSlotDir() {
   slotDir.close();
+  slotName[0] = 0;
   int s = launchedSlot();
   if (!s) return;
   char name[8];
   snprintf(name, sizeof name, "slot%d", s);
-  if (!slotDir.open(&root, name, O_RDONLY) || !slotDir.isDir()) slotDir.close();
+  if (!slotDir.open(&root, name, O_RDONLY) || !slotDir.isDir()) { slotDir.close(); return; }
+  slotDir.getName(slotName, sizeof slotName);
 }
 
-void indexFolder(FsFile &dir, bool inSlot) {
+// Soundtracks (RPU-SP's 0x64/0x67): soundtrack 0 is the usual set (this slot's folder, then the root);
+// soundtrack N is the Nth "AltSoundtrackNNN" folder (1-255, by number, not name). They're looked for in the
+// slot's folder first: a slot with AltSoundtrack folders of its own uses only those, else the root's are used
+// (owner, 2026-12-09). With passthrough, a track the soundtrack lacks comes from the slot's folder, then the root.
+uint8_t altNums[255];                    // the AltSoundtrack folders' numbers, ascending
+bool altInSlot = false;                  // they're in the slot's folder
+uint8_t curFolder = 0;                   // the soundtrack playing (core 1's copy)
+bool passthrough = false;
+FsFile altDir;                           // soundtrack curFolder's folder, when it isn't 0
+char altPath[48];                        // its path on the card
+
+bool altFolderNum(const char *n, int &num) {           // "AltSoundtrack005" -> 5
+  if (strncasecmp(n, "AltSoundtrack", 13) || !isdigit((unsigned char)n[13])) return false;
+  num = atoi(n + 13);
+  return num >= 1 && num <= 255;
+}
+void listAltFolders() {
+  altCount = 0;
+  for (int pass = 0; pass < 2 && !altCount; pass++) {  // the slot's folder first, then the root
+    FsFile &dir = pass ? root : slotDir;
+    if (!dir) continue;
+    altInSlot = !pass;
+    dir.rewind();
+    FsFile f;
+    char n[64];
+    int num, count = 0;
+    while (f.openNext(&dir, O_RDONLY)) {
+      f.getName(n, sizeof n);
+      if (f.isDir() && altFolderNum(n, num) && count < 255) altNums[count++] = num;
+      f.close();
+    }
+    std::sort(altNums, altNums + count);
+    altCount = count;
+  }
+}
+// soundtrack n's folder: its path on the card, and opened in `dir`
+bool openSoundtrack(int n, FsFile &dir, char *path, size_t size) {
+  dir.close();
+  if (n < 1 || n > altCount) return false;
+  FsFile &base = altInSlot ? slotDir : root;
+  base.rewind();
+  FsFile f;
+  char name[64];
+  int num;
+  while (f.openNext(&base, O_RDONLY)) {
+    f.getName(name, sizeof name);
+    bool hit = f.isDir() && altFolderNum(name, num) && num == altNums[n - 1];
+    f.close();
+    if (!hit) continue;
+    snprintf(path, size, "%s%s%s", altInSlot ? slotName : "", altInSlot ? "/" : "", name);
+    return dir.open(&base, name, O_RDONLY);
+  }
+  return false;
+}
+
+// soundtrack.ini (RPU-SP's LoadSoundtrackIni): "[Track N]" then "Loop k = A, B[, loops per phrase]", and
+// "[Metadata]" "Preview = example.wav" (or a track number). Read from the soundtrack's folder; for soundtrack 0,
+// the slot's folder's if it has one, else the root's.
+
+bool readIni(FsFile &dir, char *buf, size_t size) {
+  FsFile f;
+  if (!dir || !f.open(&dir, "soundtrack.ini", O_RDONLY) || f.isDir()) return false;
+  int n = f.read((uint8_t *)buf, size - 1);
+  f.close();
+  buf[n > 0 ? n : 0] = 0;
+  return true;
+}
+char *trimmed(char *s) {
+  while (*s && isspace((unsigned char)*s)) s++;
+  char *e = s + strlen(s);
+  while (e > s && isspace((unsigned char)e[-1])) *--e = 0;
+  return s;
+}
+// Parses an ini: its loops into `loops` (may be null), its preview into `preview`. Returns the loop count.
+int parseIni(char *text, StoredLoop *loops, char *preview, size_t previewSize) {
+  int count = 0;
+  uint16_t track = 0;
+  bool meta = false;
+  if (preview) preview[0] = 0;
+  for (char *line = text; line && *line;) {
+    char *next = strchr(line, '\n');
+    if (next) *next++ = 0;
+    char *c = strpbrk(line, ";#");                     // comments
+    if (c) *c = 0;
+    char *s = trimmed(line);
+    line = next;
+    if (!*s) continue;
+    if (*s == '[') {
+      char *close = strchr(s, ']');
+      if (!close) continue;
+      *close = 0;
+      char *sec = trimmed(s + 1);
+      meta = !strncasecmp(sec, "Metadata", 8);
+      long t = !strncasecmp(sec, "Track", 5) ? strtol(sec + 5, nullptr, 10) : 0;
+      track = t >= 1 && t <= MAX_TRACKS ? t : 0;
+      continue;
+    }
+    char *eq = strchr(s, '=');
+    if (!eq) continue;
+    *eq = 0;
+    char *key = trimmed(s), *val = trimmed(eq + 1);
+    if (meta && !strncasecmp(key, "Preview", 7)) {
+      if (preview) snprintf(preview, previewSize, "%.63s", val);
+    } else if (track && !strncasecmp(key, "Loop", 4) && loops && count < MAX_STORED_LOOPS) {
+      long num = strtol(key + 4, nullptr, 10);
+      unsigned long a = 0, b = 0, lpp = 1;
+      if (num < 0 || num > 255 || sscanf(val, "%lu , %lu , %lu", &a, &b, &lpp) < 2) continue;
+      if (lpp < 1) lpp = 1;
+      if (lpp > 255) lpp = 255;
+      loops[count++] = {track, (uint8_t)num, (uint8_t)lpp, (uint32_t)a, (uint32_t)b};
+    }
+  }
+  return count;
+}
+// the folder whose soundtrack.ini counts for soundtrack n
+FsFile *iniFolder(int n, FsFile &alt) {
+  if (n) return &alt;
+  FsFile f;
+  if (slotDir && f.open(&slotDir, "soundtrack.ini", O_RDONLY)) { f.close(); return &slotDir; }
+  return &root;
+}
+char iniText[8192];
+void loadLoops() {
+  uint8_t spare = !loopLive;
+  int n = 0;
+  if (readIni(*iniFolder(curFolder, altDir), iniText, sizeof iniText)) n = parseIni(iniText, loopTable[spare], nullptr, 0);
+  loopCount[spare] = n;
+  __dmb();
+  loopLive = spare;
+}
+
+// Where a track plays from: the soundtrack's folder, the slot's folder or the root
+enum { D_ALT, D_SLOT, D_ROOT };
+struct TrackFile { uint16_t track; uint32_t dirIndex; uint8_t dir; };
+std::vector<TrackFile> tracks;           // sorted by track
+FsFile &dirOf(uint8_t d) { return d == D_ALT ? altDir : d == D_SLOT ? slotDir : root; }
+
+void indexFolder(FsFile &dir, uint8_t d) {
   dir.rewind();
   FsFile f;
   char n[64];
@@ -619,7 +832,7 @@ void indexFolder(FsFile &dir, bool inSlot) {
     size_t len = strlen(n);
     int t = atoi(n);
     if (!f.isDir() && isdigit(n[0]) && len > 4 && !strcasecmp(n + len - 4, ".wav") && t >= 1 && t <= MAX_TRACKS)
-      tracks.push_back({(uint16_t)t, (uint32_t)f.dirIndex(), inSlot});
+      tracks.push_back({(uint16_t)t, (uint32_t)f.dirIndex(), d});
     f.close();
   }
 }
@@ -627,15 +840,23 @@ void indexFolder(FsFile &dir, bool inSlot) {
 void indexCard() {
   tracks.clear();
   openSlotDir();
-  if (slotDir) indexFolder(slotDir, true);
-  indexFolder(root, false);
-  // the slot's own track first, so the root's copy of the same number is dropped
+  listAltFolders();
+  if (curFolder > altCount) curFolder = 0;            // its folder has gone
+  if (curFolder && !openSoundtrack(curFolder, altDir, altPath, sizeof altPath)) curFolder = 0;
+  if (!curFolder) altDir.close();
+  if (curFolder) indexFolder(altDir, D_ALT);
+  if (!curFolder || passthrough) {
+    if (slotDir) indexFolder(slotDir, D_SLOT);
+    indexFolder(root, D_ROOT);
+  }
+  // the first place's track wins: the soundtrack's, then the slot's, then the root's
   std::stable_sort(tracks.begin(), tracks.end(), [](const TrackFile &a, const TrackFile &b) {
-    return a.track < b.track || (a.track == b.track && a.inSlot && !b.inSlot);
+    return a.track < b.track || (a.track == b.track && a.dir < b.dir);
   });
   tracks.erase(std::unique(tracks.begin(), tracks.end(),
                            [](const TrackFile &a, const TrackFile &b) { return a.track == b.track; }),
                tracks.end());
+  loadLoops();
 }
 
 // what core 0 needs from the index: which tracks there are, and how many
@@ -643,6 +864,64 @@ void publishIndex() {
   memset(present, 0, sizeof present);
   for (auto &t : tracks) present[t.track / 8] |= 1 << (t.track % 8);
   trackCount = tracks.size();
+}
+
+void stopAllVoices();
+
+// a file in one of the folders, by its track number or its name: its path on the card
+bool findIn(FsFile &dir, const char *dirPath, uint16_t track, const char *name, char *out, size_t size) {
+  if (!dir) return false;
+  dir.rewind();
+  FsFile f;
+  char n[64];
+  while (f.openNext(&dir, O_RDONLY)) {
+    f.getName(n, sizeof n);
+    bool hit = !f.isDir() && (name ? !strcasecmp(n, name) : isdigit((unsigned char)n[0]) && atoi(n) == track);
+    f.close();
+    if (hit) { snprintf(out, size, "%s%s%s", dirPath, *dirPath ? "/" : "", n); return true; }
+  }
+  return false;
+}
+
+// 0x67 on core 1 (core 0 waits for it)
+void folderJobRun(FolderJob &j) {
+  if (j.rebuild) {
+    stopAllVoices();
+    curFolder = j.folder;
+    passthrough = j.action & ST_PASSTHROUGH;
+    indexCard();
+    publishIndex();
+  }
+  j.kind = 0;
+  if (!(j.action & ST_PREVIEW)) return;
+  FsFile alt;
+  char altP[48] = "";
+  if (j.folder && !openSoundtrack(j.folder, alt, altP, sizeof altP)) return;
+  char preview[64] = "";
+  if (readIni(*iniFolder(j.folder, alt), iniText, sizeof iniText)) parseIni(iniText, nullptr, preview, sizeof preview);
+  bool viaSlot = !j.folder || (j.action & ST_PASSTHROUGH);   // the slot's folder and the root count too
+  if (isdigit((unsigned char)preview[0])) {
+    long t = strtol(preview, nullptr, 10);
+    if (t < 1 || t > MAX_TRACKS) return;
+    j.track = t;
+    if (j.action & ST_SWITCH) { j.kind = 1; return; }  // the soundtrack is now the one playing
+    if ((j.folder && findIn(alt, altP, t, nullptr, j.path, sizeof j.path)) ||
+        (viaSlot && (findIn(slotDir, slotName, t, nullptr, j.path, sizeof j.path) ||
+                     findIn(root, "", t, nullptr, j.path, sizeof j.path))))
+      j.kind = 2;
+    return;
+  }
+  const char *name = preview[0] ? preview : "example.wav";
+  j.track = 0;
+  if (j.folder ? findIn(alt, altP, 0, name, j.path, sizeof j.path)
+               : (findIn(slotDir, slotName, 0, name, j.path, sizeof j.path) || findIn(root, "", 0, name, j.path, sizeof j.path)))
+    j.kind = 2;
+}
+void takeFolderJob() {
+  if (folderJob.state != 1) return;
+  folderJobRun(folderJob);
+  __dmb();
+  folderJob.state = 2;
 }
 
 // Names the node can't reach: the link carries a path of at most 47 characters (BULK_NAME_MAX), so a file or folder
@@ -714,9 +993,10 @@ void stopVoice(int v) {
   voice[v].active = false;
   note(N_ENDED, v, voice[v].gen);
 }
+void stopAllVoices() { for (int v = 0; v < VOICES; v++) stopVoice(v); }
 
 bool openWav(Voice &vc, const TrackFile *t, const char *path) {   // a track, or a file by its path
-  if (t ? !vc.f.open(t->inSlot ? &slotDir : &root, t->dirIndex, O_RDONLY) : !vc.f.open(path, O_RDONLY)) return false;
+  if (t ? !vc.f.open(&dirOf(t->dir), t->dirIndex, O_RDONLY) : !vc.f.open(path, O_RDONLY)) return false;
   uint8_t h[12];
   if (vc.f.read(h, 12) != 12 || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) return false;
   uint32_t rate = 0;
@@ -981,11 +1261,13 @@ void closeAll() {
 // sound (a rare bad read is a click) but not for files, where it gave stale and failed reads (2026-10-19).
 const uint32_t FILE_MHZ = 25;
 bool cardClock(uint32_t mhz) {
+  altDir.close();
   slotDir.close();
   root.close();
   sd.end();
   if (!sd.begin(SdSpiConfig(SD_CS, DEDICATED_SPI, SD_SCK_MHZ(mhz), &SPI1)) || !root.open("/")) return false;
-  openSlotDir();                                       // the slot's tracks open through it by their index
+  openSlotDir();                                       // the slot's and soundtrack's tracks open through them by index
+  if (curFolder) openSoundtrack(curFolder, altDir, altPath, sizeof altPath);
   return true;
 }
 
@@ -1258,7 +1540,7 @@ void setup1() {
   publishIndex();
   indexReady = true;
   unsigned fromSlot = 0;
-  for (auto &t : tracks) fromSlot += t.inSlot;
+  for (auto &t : tracks) fromSlot += t.dir == D_SLOT;
   Serial.printf("RPU400 audio: card %s (%lu MHz), %u tracks, %u from slot%d\n", cardOk ? "ok" : "MISSING",
                 (unsigned long)cardMHz, (unsigned)tracks.size(), fromSlot, launchedSlot());
   setStatus("audio: out %s, card %s %luMHz, %u tracks (%u slot%d)", ringOk ? "ok" : "FAILED", cardOk ? "ok" : "none",
@@ -1272,6 +1554,7 @@ void loop1() {
   }
   takeFileJob();
   takeCommands();
+  takeFolderJob();                                     // after the commands: core 0's stops are in
   if (ringSilence) { ringSilence = false; ringSilent = true; }
   while (i2s.availableForWrite() >= BLOCK) mixBlock();
   // top up the voice with the least buffered
