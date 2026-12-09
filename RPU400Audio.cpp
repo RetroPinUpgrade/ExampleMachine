@@ -1,6 +1,11 @@
 // RPU400Audio: the RPU Rev 400 WAV player (RP2350, SD card, I2S DAC).
 // Copyright (c) 2026 John Turner (wifijt)
 // SPDX-License-Identifier: MIT (the full text is in LICENSE-RPU400Audio.txt)
+//
+// It speaks Dick Hamill's RPU Sound Player serial protocol (RPU-SP), a superset of the WAV Trigger's:
+// RetroPinUpgrade/RPU-Sound-Player, "RPU-SP API.md", WFPSerial.c and WAVFilePlayer.c (commit ad25dc7).
+// The command and reply layouts, the constants and the playback rules here follow that code, which is
+// Copyright (c) 2026 RetroPinUpgrade, MIT licensed; its notice is in LICENSE-RPU400Audio.txt as well.
 #include "RPU_Config.h"
 #include "RPU400Audio.h"
 
@@ -20,7 +25,8 @@ const int I2S_BCK = 44, I2S_DIN = 46;   // WSEL is BCK + 1
 const uint32_t OUT_RATE = 44100;
 // The WAV Trigger plays every file at 44.1 kHz whatever its header says, and games' sounds were tuned by
 // ear on it (a 48 kHz file plays a little slow, a 22 kHz one twice as fast). Same here, unless a game
-// defines RPU400_AUDIO_USE_FILE_RATE to play each file at its own rate.
+// defines RPU400_AUDIO_USE_FILE_RATE to play each file at its own rate. (RPU-SP refuses files that
+// aren't 44.1 kHz; the 400 plays them.)
 // A file op's reply data (LIST, READ): the link's bulk frame, from the PinNode library when it's there
 #if __has_include(<PinNodeBulk.h>)
 #include <PinNodeBulk.h>
@@ -28,28 +34,41 @@ const unsigned FILE_CHUNK = BULK_DATA;
 #else
 const unsigned FILE_CHUNK = 4096;
 #endif
-const int VOICES = 14;                   // as the WAV Trigger
+const int VOICES = 14;                   // as the WAV Trigger and RPU-SP
 const int BUF_FRAMES = 4096;             // per voice, stereo: 93 ms
 const int READ_FRAMES = 1024;
 const int BLOCK = 64;                    // frames mixed at a time
+const int MAX_TRACKS = 4096;             // as RPU-SP (MAX_SUPPORTED_TRACKS)
 
-// WAV Trigger protocol
+// ---------------------------------------------------------------- the protocol (RPU-SP, WFPSerial.c)
+// Packets: SOM1 SOM2 length(the whole packet) command data... EOM, little-endian
 const uint8_t SOM1 = 0xF0, SOM2 = 0xAA, EOM = 0x55;
-enum { CMD_GET_VERSION = 1, CMD_GET_SYS_INFO = 2, CMD_TRACK_CONTROL = 3, CMD_STOP_ALL = 4, CMD_MASTER_VOLUME = 5,
-       CMD_TRACK_VOLUME = 8, CMD_TRACK_FADE = 10, CMD_RESUME_ALL_SYNC = 11, CMD_TRACK_CONTROL_EX = 13,
-       CMD_SET_REPORTING = 14,
-       CMD_START_VOICE = 0x40,           // ours, core 0 -> core 1: code, track (2), lock, voice, generation
-       CMD_PIP = 0x41 };                 // ours: a short tone at gain_db (i8), for volume changes
+enum {
+  CMD_GET_VERSION = 0x01, CMD_GET_SYS_INFO = 0x02, CMD_TRACK_CONTROL = 0x03, CMD_STOP_ALL = 0x04,
+  CMD_MAIN_VOLUME = 0x05, CMD_GET_STATUS = 0x07, CMD_TRACK_VOLUME = 0x08, CMD_AMP_POWER = 0x09,
+  CMD_TRACK_FADE = 0x0A, CMD_RESUME_ALL_SYNC = 0x0B, CMD_SAMPLERATE_OFFSET = 0x0C, CMD_TRACK_CONTROL_EX = 0x0D,
+  CMD_SET_REPORTING = 0x0E, CMD_SET_TRIGGER_BANK = 0x0F,
+};
+enum { RSP_VERSION_STRING = 0x81, RSP_SYSTEM_INFO = 0x82, RSP_STATUS = 0x83, RSP_TRACK_REPORT = 0x84 };
+// Track Control codes (0x03 / 0x0D)
 enum { TRK_PLAY_SOLO, TRK_PLAY_POLY, TRK_PAUSE, TRK_RESUME, TRK_STOP, TRK_LOOP_ON, TRK_LOOP_OFF, TRK_LOAD };
-enum { RSP_VERSION_STRING = 129, RSP_SYSTEM_INFO = 130, RSP_TRACK_REPORT = 132 };
+// Sound classes (RPU-SP numbering). A WAV Trigger play is an SFX at priority 128.
+enum { CLASS_SFX = 0, CLASS_CALLOUT = 1, CLASS_MUSIC = 2, NUM_CLASSES = 3, CLASS_NONE = 0xFF };
+const uint8_t WT_PRIORITY = 128;
+const uint32_t TUID_BASE = 0x00010000UL;
+const int GAIN_MIN_DB = -70, GAIN_MAX_DB = 10;
 
-// Splits a byte stream into the WAV Trigger's packets: SOM1 SOM2 length(whole packet) command data... EOM
+// Splits a byte stream into packets of 5 to 128 bytes, as RPU-SP does
 struct Framer {
-  uint8_t pkt[32];
+  uint8_t pkt[128];
   int got = 0, len = 0;
   bool take(uint8_t b) {                 // true: pkt holds a whole packet, len long
     if (got == 0) { if (b == SOM1) pkt[got++] = b; return false; }
-    if (got == 1) { if (b == SOM2) pkt[got++] = b; else got = 0; return false; }
+    if (got == 1) {
+      if (b == SOM2) pkt[got++] = b;
+      else got = b == SOM1 ? 1 : 0;      // F0 F0 AA: the second F0 starts the packet
+      return false;
+    }
     if (got == 2) {
       if (b < 5 || b > sizeof pkt) { got = 0; return false; }
       len = b; pkt[got++] = b; return false;
@@ -61,12 +80,27 @@ struct Framer {
   }
 };
 
-queue_t toPlayer;                        // core 0 -> 1: packets
-queue_t ended;                           // core 1 -> 0: a voice finished (voice << 8 | generation)
+// ---------------------------------------------------------------- between the cores
+// Core 0 (the game's side) decides everything a game can ask about: which voice, its class, priority and
+// TUID, what's queued. Core 1 (the player) is told what to play on which voice, and says when a voice ends.
+enum { M_START = 1, M_STOP, M_PAUSE, M_RESUME, M_LOOP, M_VOLUME, M_FADE, M_MASTER, M_PIP };
+struct Msg {
+  uint8_t op, v, gen;                    // the voice, and core 0's number for this start of it
+  uint8_t flag;                          // M_START: paused; M_LOOP: on; M_FADE: stop at the end
+  uint16_t track;
+  uint16_t ms;                           // M_FADE
+  int32_t gainQ16;                       // dB in Q16: M_START, M_VOLUME, M_FADE (target), M_MASTER, M_PIP
+  char path[48];                         // M_START: a file by its path (the app's preview), else ""
+};
+enum { N_ENDED = 1 };
+struct Note { uint8_t kind, v, gen, data; };
+
+queue_t toPlayer;                        // core 0 -> 1: Msg
+queue_t fromPlayer;                      // core 1 -> 0: Note
 volatile bool started = false;
 volatile bool indexReady = false;        // core 1 has listed the card: present[] is good
-uint8_t present[4096 / 8];               // the card's tracks
-volatile uint16_t lastTrack = 0;
+uint8_t present[MAX_TRACKS / 8 + 1];     // the card's tracks
+volatile uint16_t trackCount = 0;        // how many (0x82)
 volatile uint32_t dropsIn = 0;
 
 // Files on the card (PinNode 400 bulk mode, the owner's own sounds over the LAN): the link on core 0
@@ -92,107 +126,204 @@ volatile bool silenced = false;          // the node is about to halt the RP (an
 // moment the game has asked for a track. Asked over to core 1, the game's loop sees "not playing" before
 // core 1 has started it, and starts it again, thousands of times (the WAV Trigger has the same race; the
 // Mega's loop is slow enough to hide it).
-struct Slot { bool active, locked; uint16_t track; uint8_t gen; uint32_t order; };
+struct Slot {
+  bool active, locked, paused;
+  bool reportedOn;                       // the game has had its 0x84 "playing"
+  uint16_t track;
+  uint8_t gen, cls, prio;
+  uint32_t order, tuid;
+};
 // The app's preview (PinNode400_Preview): a file from the card by its path, on a voice of its own,
 // never reported to the game
 const uint16_t PREVIEW_TRACK = 0xFFFF;
-char previewPath[48];                    // set by core 0 before it asks core 1 to start the voice
 volatile bool previewFailed = false;     // core 1: the preview's file didn't open
 volatile bool previewOpened = false;     // core 1: it opened and plays (reported once)
 volatile int previewEnd = 0;             // core 0: PINNODE_PREVIEW_ENDED / _NO_FILE once it's over
 Slot slot[VOICES];
 uint32_t slotOrder = 0;
+uint32_t nextTuid = TUID_BASE;
 bool reporting = false;
-uint8_t outBuf[512];                     // replies for the game to read
+uint8_t outBuf[1024];                    // replies for the game to read
 int outHead = 0, outCount = 0;
 Framer fromGame;
 
+uint32_t newTuid() {
+  uint32_t id = nextTuid++;
+  if (nextTuid < TUID_BASE) nextTuid = TUID_BASE;
+  return id;
+}
+
 void reply(const uint8_t *msg, uint8_t n) {           // msg = code + data
   if (outCount + n + 4 > (int)sizeof outBuf) return;
-  uint8_t pkt[32] = {SOM1, SOM2, (uint8_t)(n + 4)};
+  uint8_t pkt[132] = {SOM1, SOM2, (uint8_t)(n + 4)};
   memcpy(pkt + 3, msg, n);
   pkt[n + 3] = EOM;
   for (int i = 0; i < n + 4; i++) outBuf[(outHead + outCount++) % sizeof outBuf] = pkt[i];
 }
 
+// 0x84: the track counted from 0, the voice, 1 playing / 0 stopped
 void report(int v, bool on) {
-  if (!reporting || slot[v].track == PREVIEW_TRACK) return;   // the app's preview isn't the game's
-  uint16_t t = slot[v].track - 1;                     // the WAV Trigger reports tracks from 0
+  Slot &s = slot[v];
+  if (on) s.reportedOn = true;
+  if (!reporting || s.track == PREVIEW_TRACK || s.track == 0) return;   // the app's preview isn't the game's
+  uint16_t t = s.track - 1;
   uint8_t m[5] = {RSP_TRACK_REPORT, (uint8_t)t, (uint8_t)(t >> 8), (uint8_t)v, (uint8_t)on};
   reply(m, 5);
 }
 
-void freeSlot(int v) {
-  if (!slot[v].active) return;
+void post(Msg &m) {
+  if (!queue_try_add(&toPlayer, &m)) dropsIn++;      // core 1 stuck
+}
+void postVoice(uint8_t op, int v, uint8_t flag = 0, int32_t gainQ16 = 0, uint16_t ms = 0) {
+  Msg m = {};
+  m.op = op; m.v = v; m.gen = slot[v].gen; m.flag = flag; m.gainQ16 = gainQ16; m.ms = ms;
+  post(m);
+}
+
+// A voice is over, as far as the game is concerned: its 0x84 "stopped", and core 1 stops it
+void freeSlot(int v, bool tellPlayer = true) {
+  Slot &s = slot[v];
+  if (!s.active) return;
   report(v, false);
-  slot[v].active = false;
-  if (slot[v].track == PREVIEW_TRACK) previewEnd = previewFailed ? 6 : 5;   // NO_FILE : ENDED
+  s.active = false;
+  if (s.track == PREVIEW_TRACK) previewEnd = previewFailed ? 6 : 5;   // NO_FILE : ENDED
+  if (tellPlayer) postVoice(M_STOP, v);
 }
 
-void forward(const uint8_t *pkt, int n) {
-  if (queue_get_level(&toPlayer) + n > 1024) { dropsIn++; return; }   // core 1 stuck: whole packets only
-  for (int i = 0; i < n; i++) queue_try_add(&toPlayer, &pkt[i]);
-}
-
-void takeEnded() {
-  uint16_t e;
-  while (queue_try_remove(&ended, &e)) {
-    int v = e >> 8;
-    if (v < VOICES && slot[v].active && slot[v].gen == (uint8_t)e) freeSlot(v);
+void takeNotes() {
+  Note n;
+  while (queue_try_remove(&fromPlayer, &n)) {
+    if (n.v >= VOICES || !slot[n.v].active || slot[n.v].gen != n.gen) continue;   // an old start of that voice
+    if (n.kind == N_ENDED) freeSlot(n.v, false);
   }
 }
 
-void startTrack(uint8_t code, uint16_t track, bool lock) {
-  if (track != PREVIEW_TRACK && indexReady && (track >= 4096 || !(present[track / 8] & (1 << (track % 8))))) return;   // not on the card
+bool onCard(uint16_t track) {
+  return !indexReady || (track <= MAX_TRACKS && (present[track / 8] & (1 << (track % 8))));
+}
+
+int32_t dbQ16(int db) {
+  if (db < GAIN_MIN_DB) db = GAIN_MIN_DB;
+  if (db > GAIN_MAX_DB) db = GAIN_MAX_DB;
+  return (int32_t)db * 65536;
+}
+
+// Starts a track (or the preview's file) on voice v: core 0's record first, then core 1 is told
+void startOn(int v, uint16_t track, uint8_t cls, uint8_t prio, bool lock, bool paused, int gainDb, const char *path) {
+  Slot &s = slot[v];
+  s.active = true; s.locked = lock; s.paused = paused; s.reportedOn = false;
+  s.track = track; s.cls = cls; s.prio = prio; s.gen++; s.order = slotOrder++;
+  s.tuid = newTuid();
+  Msg m = {};
+  m.op = M_START; m.v = v; m.gen = s.gen; m.flag = paused; m.track = track; m.gainQ16 = dbQ16(gainDb);
+  if (path) strlcpy(m.path, path, sizeof m.path);
+  post(m);
+  if (!paused) report(v, true);
+}
+
+// A WAV Trigger play (0x03 / 0x0D): as the WAV Trigger, when every voice is busy the oldest unlocked one
+// gives way. (RPU-SP drops the new sound instead.)
+void startTrack(uint8_t code, uint16_t track, bool lock, const char *path = nullptr) {
+  if (track != PREVIEW_TRACK && !onCard(track)) return;
   if (code == TRK_PLAY_SOLO) for (int i = 0; i < VOICES; i++) freeSlot(i);
   int v = -1;
   for (int i = 0; i < VOICES && v < 0; i++) if (!slot[i].active) v = i;
-  if (v < 0) {                                        // all busy: the oldest unlocked one goes
+  if (v < 0) {
     for (int i = 0; i < VOICES; i++)
       if (!slot[i].locked && (v < 0 || slot[i].order < slot[v].order)) v = i;
     if (v < 0) return;
     freeSlot(v);
   }
-  Slot &s = slot[v];
-  s.active = true; s.locked = lock; s.track = track; s.gen++; s.order = slotOrder++;
-  report(v, true);
-  uint8_t pkt[11] = {SOM1, SOM2, 11, CMD_START_VOICE, code, (uint8_t)track, (uint8_t)(track >> 8), lock, (uint8_t)v,
-                     s.gen, EOM};
-  forward(pkt, 11);
+  startOn(v, track, track == PREVIEW_TRACK ? CLASS_NONE : CLASS_SFX, WT_PRIORITY, lock, code == TRK_LOAD, 0, path);
 }
+
+// Pause, resume, stop and loop: every voice playing the track
+void trackControl(uint8_t code, uint16_t track) {
+  for (int v = 0; v < VOICES; v++) {
+    Slot &s = slot[v];
+    if (!s.active || s.track != track) continue;
+    switch (code) {
+      case TRK_PAUSE: s.paused = true; postVoice(M_PAUSE, v); break;
+      case TRK_RESUME:
+        s.paused = false;
+        postVoice(M_RESUME, v);
+        if (!s.reportedOn) report(v, true);         // a loaded track starts now
+        break;
+      case TRK_STOP: freeSlot(v); break;
+      case TRK_LOOP_ON: postVoice(M_LOOP, v, 1); break;
+      case TRK_LOOP_OFF: postVoice(M_LOOP, v, 0); break;
+    }
+  }
+}
+
+void stopAll() { for (int v = 0; v < VOICES; v++) freeSlot(v); }
 
 void fromGamePacket(const uint8_t *pkt, int len) {
   const uint8_t *m = pkt + 3;                         // command, then its data
-  int n = len - 4;
+  auto u16 = [&](int i) { return (uint16_t)(m[i] | m[i + 1] << 8); };
   switch (m[0]) {
     case CMD_GET_VERSION: {
       uint8_t r[21] = {RSP_VERSION_STRING};
       memcpy(r + 1, "RPU 400 audio 1.0   ", 20);
       reply(r, 21);
-      return;
-    }
-    case CMD_GET_SYS_INFO: {
-      uint16_t nt = lastTrack;
-      uint8_t r[4] = {RSP_SYSTEM_INFO, VOICES, (uint8_t)nt, (uint8_t)(nt >> 8)};
-      reply(r, 4);
-      return;
-    }
-    case CMD_SET_REPORTING: if (n >= 2) reporting = m[1]; return;
-    case CMD_TRACK_CONTROL:
-    case CMD_TRACK_CONTROL_EX: {
-      if (n < 4) return;
-      uint8_t code = m[1];
-      uint16_t track = m[2] | m[3] << 8;
-      if (code == TRK_PLAY_SOLO || code == TRK_PLAY_POLY || code == TRK_LOAD) {
-        startTrack(code, track, m[0] == CMD_TRACK_CONTROL_EX && n >= 5 && m[4]);
-        return;
-      }
-      if (code == TRK_STOP) for (int i = 0; i < VOICES; i++) if (slot[i].active && slot[i].track == track) freeSlot(i);
       break;
     }
-    case CMD_STOP_ALL: for (int i = 0; i < VOICES; i++) freeSlot(i); break;
+    case CMD_GET_SYS_INFO: {
+      uint16_t nt = trackCount;
+      uint8_t r[4] = {RSP_SYSTEM_INFO, VOICES, (uint8_t)nt, (uint8_t)(nt >> 8)};
+      reply(r, 4);
+      break;
+    }
+    case CMD_GET_STATUS: {                            // every track on a voice, counted from 1
+      uint8_t r[1 + 2 * VOICES] = {RSP_STATUS};
+      int n = 1;
+      for (auto &s : slot)
+        if (s.active && s.track && s.track != PREVIEW_TRACK) { r[n++] = (uint8_t)s.track; r[n++] = s.track >> 8; }
+      reply(r, n);
+      break;
+    }
+    case CMD_MAIN_VOLUME:
+      if (len == 7) { Msg mm = {}; mm.op = M_MASTER; mm.gainQ16 = dbQ16((int16_t)u16(1)); post(mm); }
+      break;
+    case CMD_AMP_POWER: break;                        // nothing to switch: the DAC is always on
+    case CMD_SET_REPORTING: if (len == 6) reporting = m[1] != 0; break;
+    case CMD_TRACK_CONTROL:
+    case CMD_TRACK_CONTROL_EX: {
+      if (len != (m[0] == CMD_TRACK_CONTROL ? 8 : 9)) break;
+      uint8_t code = m[1];
+      uint16_t track = u16(2);
+      if (code == TRK_PLAY_SOLO || code == TRK_PLAY_POLY || code == TRK_LOAD)
+        startTrack(code, track, m[0] == CMD_TRACK_CONTROL_EX && m[4]);
+      else trackControl(code, track);
+      break;
+    }
+    case CMD_STOP_ALL: stopAll(); break;
+    case CMD_RESUME_ALL_SYNC:                         // the WAV Trigger's: every paused voice plays (RPU-SP ignores it)
+      for (int v = 0; v < VOICES; v++)
+        if (slot[v].active && slot[v].paused) {
+          slot[v].paused = false;
+          postVoice(M_RESUME, v);
+          if (!slot[v].reportedOn) report(v, true);
+        }
+      break;
+    case CMD_TRACK_VOLUME:
+      if (len == 9)
+        for (int v = 0; v < VOICES; v++)
+          if (slot[v].active && slot[v].track == u16(1)) postVoice(M_VOLUME, v, 0, dbQ16((int16_t)u16(3)));
+      break;
+    case CMD_TRACK_FADE:
+      if (len == 12)
+        for (int v = 0; v < VOICES; v++) {
+          if (!slot[v].active || slot[v].track != u16(1)) continue;
+          bool stop = m[7] != 0;
+          if (u16(5) == 0 && stop) freeSlot(v);      // at once: stopped now
+          else postVoice(M_FADE, v, stop, dbQ16((int16_t)u16(3)), u16(5));
+        }
+      break;
+    case CMD_SAMPLERATE_OFFSET:                       // not used (as RPU-SP)
+    case CMD_SET_TRIGGER_BANK:
+    default: break;
   }
-  forward(pkt, len);
 }
 
 // ---------------------------------------------------------------- core 1: the player
@@ -201,7 +332,8 @@ struct TrackFile { uint16_t track; uint32_t dirIndex; bool inSlot; };
 std::vector<TrackFile> tracks;           // sorted by track
 
 struct Voice {
-  bool active, paused, loop, eof, stopAtFadeEnd;
+  bool active, paused, loop, eof, stopAfterFade;
+  uint8_t cls;
   uint16_t track;
   uint8_t gen;                           // core 0's number for this start
   FsFile f;
@@ -210,12 +342,11 @@ struct Voice {
   uint32_t step, frac;                   // source frames per output frame, Q16
   int16_t buf[BUF_FRAMES * 2];
   uint16_t head, count;
-  float gainDb, fadeStepDb, fadeTargetDb;
-  int fadeBlocks;
-  int32_t gainQ14;                       // the level it should be at
-  int32_t curQ14;                        // the level it's at: eased to gainQ14 across a block, so no clicks
+  int32_t gainQ16, targetQ16, fadeStepQ16;   // the voice's own level in dB (Q16), and its fade per ms
+  int32_t curQ14;                        // the level it's at: eased to the new level across a block, so no clicks
 };
 Voice voice[VOICES];
+int32_t masterQ16 = 0;                   // 0x05
 I2S i2s(OUTPUT);
 SdFs sd;
 FsFile root;
@@ -250,15 +381,32 @@ uint32_t pipPhase = 0;
 // what the player has been through, on USB serial every few seconds when it changes
 struct { uint32_t plays, missing, badFile, underruns, readErrs, maxOpenUs, maxReadUs, maxVoices; } st;
 
-void voiceEnded(int v, uint8_t gen) {
-  uint16_t e = v << 8 | gen;
-  queue_try_add(&ended, &e);
+void note(uint8_t kind, int v, uint8_t gen, uint8_t data = 0) {
+  Note n = {kind, (uint8_t)v, gen, data};
+  queue_try_add(&fromPlayer, &n);
 }
 
-int32_t dbToQ14(float db) {
-  if (db <= -70) return 0;
-  if (db > 10) db = 10;
-  return (int32_t)(powf(10.0f, db / 20.0f) * 16384.0f);
+// dB (Q16) to a linear level (Q14, 16384 = 0 dB): RPU-SP's table, -70 to +10 dB in 1 dB steps, interpolated
+const uint16_t GAIN_Q14[81] = {
+  5, 6, 7, 7, 8, 9, 10, 12, 13, 15, 16, 18, 21, 23, 26, 29, 33, 37, 41, 46,
+  52, 58, 65, 73, 82, 92, 103, 116, 130, 146, 164, 184, 206, 231, 260, 291, 327, 367, 412, 462,
+  518, 581, 652, 732, 821, 921, 1034, 1160, 1301, 1460, 1638, 1838, 2063, 2314, 2597, 2914, 3269, 3668, 4115, 4618,
+  5181, 5813, 6523, 7318, 8211, 9213, 10338, 11599, 13014, 14602, 16384, 18383, 20626, 23143, 25967, 29135, 32690, 36679,
+  41155, 46176, 51811};
+int32_t q16ToQ14(int32_t dbQ16) {
+  if (dbQ16 <= GAIN_MIN_DB * 65536) return 0;
+  if (dbQ16 >= GAIN_MAX_DB * 65536) return GAIN_Q14[80];
+  int32_t shifted = dbQ16 - GAIN_MIN_DB * 65536, idx = shifted >> 16, frac = shifted & 0xFFFF;
+  int32_t g0 = GAIN_Q14[idx], g1 = GAIN_Q14[idx + 1];
+  return g0 + (((g1 - g0) * frac) >> 16);
+}
+int32_t clampQ16(int32_t q) {
+  return q < GAIN_MIN_DB * 65536 ? GAIN_MIN_DB * 65536 : q > GAIN_MAX_DB * 65536 ? GAIN_MAX_DB * 65536 : q;
+}
+// the level a voice should be at now
+int32_t voiceQ14(const Voice &vc) {
+  if (vc.cls == CLASS_NONE) return q16ToQ14(vc.gainQ16);   // the app's preview: its own level only
+  return q16ToQ14(vc.gainQ16 + masterQ16);
 }
 
 // PinNode game slots (owner, 2026-11-20): a game launched from slot N plays its sounds from the card's folder
@@ -286,8 +434,9 @@ void indexFolder(FsFile &dir, bool inSlot) {
   while (f.openNext(&dir, O_RDONLY)) {
     f.getName(n, sizeof n);
     size_t len = strlen(n);
-    if (!f.isDir() && isdigit(n[0]) && len > 4 && !strcasecmp(n + len - 4, ".wav"))
-      tracks.push_back({(uint16_t)atoi(n), (uint32_t)f.dirIndex(), inSlot});
+    int t = atoi(n);
+    if (!f.isDir() && isdigit(n[0]) && len > 4 && !strcasecmp(n + len - 4, ".wav") && t >= 1 && t <= MAX_TRACKS)
+      tracks.push_back({(uint16_t)t, (uint32_t)f.dirIndex(), inSlot});
     f.close();
   }
 }
@@ -304,6 +453,13 @@ void indexCard() {
   tracks.erase(std::unique(tracks.begin(), tracks.end(),
                            [](const TrackFile &a, const TrackFile &b) { return a.track == b.track; }),
                tracks.end());
+}
+
+// what core 0 needs from the index: which tracks there are, and how many
+void publishIndex() {
+  memset(present, 0, sizeof present);
+  for (auto &t : tracks) present[t.track / 8] |= 1 << (t.track % 8);
+  trackCount = tracks.size();
 }
 
 // Names the node can't reach: the link carries a path of at most 47 characters (BULK_NAME_MAX), so a file or folder
@@ -373,11 +529,11 @@ void stopVoice(int v) {
   if (!voice[v].paused) renderTail(voice[v]);
   voice[v].f.close();
   voice[v].active = false;
-  voiceEnded(v, voice[v].gen);
+  note(N_ENDED, v, voice[v].gen);
 }
 
-bool openWav(Voice &vc, const TrackFile *t) {           // a track, or (null) the preview's path
-  if (t ? !vc.f.open(t->inSlot ? &slotDir : &root, t->dirIndex, O_RDONLY) : !vc.f.open(previewPath, O_RDONLY)) return false;
+bool openWav(Voice &vc, const TrackFile *t, const char *path) {   // a track, or a file by its path
+  if (t ? !vc.f.open(t->inSlot ? &slotDir : &root, t->dirIndex, O_RDONLY) : !vc.f.open(path, O_RDONLY)) return false;
   uint8_t h[12];
   if (vc.f.read(h, 12) != 12 || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) return false;
   uint32_t rate = 0;
@@ -439,76 +595,77 @@ void refill(Voice &vc) {
 }
 
 // On the voice core 0 chose. A start that fails still reports the voice ended, so core 0 frees it.
-void startVoice(int v, uint8_t gen, uint16_t track, bool paused) {
+void startVoice(const Msg &m) {
+  int v = m.v;
   if (v >= VOICES) return;
   stopVoice(v);
   Voice &vc = voice[v];
-  vc.gen = gen;
-  bool preview = track == PREVIEW_TRACK;
+  vc.gen = m.gen;
+  bool byPath = m.path[0] != 0, preview = m.track == PREVIEW_TRACK;
   if (preview) previewFailed = false;
-  const TrackFile *t = preview ? nullptr : findTrack(track);
-  if (!preview && !t) { st.missing++; voiceEnded(v, gen); return; }
+  const TrackFile *t = byPath ? nullptr : findTrack(m.track);
+  if (!byPath && !t) { st.missing++; note(N_ENDED, v, m.gen); return; }
   uint32_t t0 = micros();
-  bool ok = openWav(vc, t);
+  bool ok = openWav(vc, t, m.path);
   t0 = micros() - t0;
   if (t0 > st.maxOpenUs) st.maxOpenUs = t0;
-  if (!ok) { st.badFile++; vc.f.close(); if (preview) previewFailed = true; voiceEnded(v, gen); return; }
+  if (!ok) { st.badFile++; vc.f.close(); if (preview) previewFailed = true; note(N_ENDED, v, m.gen); return; }
   if (preview) previewOpened = true;
   st.plays++;
-  vc.active = true; vc.paused = paused; vc.loop = false; vc.eof = false; vc.stopAtFadeEnd = false;
-  vc.track = track;
+  vc.active = true; vc.paused = m.flag; vc.loop = false; vc.eof = false; vc.stopAfterFade = false;
+  vc.track = m.track;
+  vc.cls = preview ? CLASS_NONE : CLASS_SFX;
   vc.frac = 0; vc.head = 0; vc.count = 0;
-  vc.gainDb = 0; vc.fadeBlocks = 0; vc.gainQ14 = dbToQ14(0);
+  vc.gainQ16 = vc.targetQ16 = clampQ16(m.gainQ16);
+  vc.fadeStepQ16 = 0;
   vc.curQ14 = 0;                         // eases in over the first block
   refill(vc);
 }
 
-void trackControl(uint8_t code, uint16_t track) {
-  for (int i = 0; i < VOICES; i++) {
-    Voice &vc = voice[i];
-    if (!vc.active || vc.track != track) continue;
-    if (code == TRK_PAUSE) vc.paused = true;
-    else if (code == TRK_RESUME) vc.paused = false;
-    else if (code == TRK_STOP) stopVoice(i);
-    else if (code == TRK_LOOP_ON) vc.loop = true;
-    else if (code == TRK_LOOP_OFF) vc.loop = false;
+// a fade (RPU-SP's WAVFile_FadeTrack): to the target in Q16 dB over ms; at once when ms is 0
+void fadeVoice(Voice &vc, int32_t targetQ16, uint16_t ms, bool stop) {
+  if (!ms) { vc.gainQ16 = vc.targetQ16 = targetQ16; vc.fadeStepQ16 = 0; return; }
+  vc.targetQ16 = targetQ16;
+  vc.fadeStepQ16 = (targetQ16 - vc.gainQ16) / (int32_t)ms;
+  if (!vc.fadeStepQ16 && targetQ16 != vc.gainQ16) vc.fadeStepQ16 = targetQ16 > vc.gainQ16 ? 1 : -1;
+  vc.stopAfterFade = stop;
+}
+
+void command(const Msg &m) {
+  if (m.op == M_MASTER) { masterQ16 = m.gainQ16; return; }
+  if (m.op == M_PIP) {
+    pipAmp = (int32_t)(24000L * q16ToQ14(m.gainQ16) >> 14); pipLeft = PIP_FRAMES; pipPhase = 0;
+    return;
+  }
+  if (m.v >= VOICES) return;
+  if (m.op == M_START) {
+    if (fileSession || silenced) { note(N_ENDED, m.v, m.gen); return; }   // files changing, or an update: no sounds
+    startVoice(m);
+    return;
+  }
+  Voice &vc = voice[m.v];
+  if (!vc.active || vc.gen != m.gen) return;          // meant for an earlier start of this voice
+  switch (m.op) {
+    case M_STOP: stopVoice(m.v); break;
+    case M_PAUSE: vc.paused = true; break;
+    case M_RESUME: vc.paused = false; break;
+    case M_LOOP: vc.loop = m.flag; if (vc.loop) vc.eof = false; break;
+    case M_VOLUME: fadeVoice(vc, m.gainQ16, 0, false); break;
+    case M_FADE: fadeVoice(vc, m.gainQ16, m.ms, m.flag); break;
   }
 }
 
-void command(const uint8_t *m, int n) {               // m[0] = command, then its data
-  auto u16 = [&](int i) { return (uint16_t)(m[i] | m[i + 1] << 8); };
-  switch (m[0]) {
-    case CMD_START_VOICE:
-      if (fileSession || silenced) { voiceEnded(m[5], m[6]); break; }   // files changing, or an update: no sounds
-      if (n >= 7) {
-        if (m[1] == TRK_PLAY_SOLO) for (int i = 0; i < VOICES; i++) stopVoice(i);
-        startVoice(m[5], m[6], u16(2), m[1] == TRK_LOAD);
-      }
-      break;
-    case CMD_TRACK_CONTROL:
-    case CMD_TRACK_CONTROL_EX: if (n >= 4) trackControl(m[1], u16(2)); break;
-    case CMD_STOP_ALL: for (int i = 0; i < VOICES; i++) stopVoice(i); break;
-    case CMD_TRACK_VOLUME:
-      if (n >= 5) for (auto &vc : voice) if (vc.active && vc.track == u16(1)) {
-        vc.gainDb = (int16_t)u16(3); vc.fadeBlocks = 0; vc.gainQ14 = dbToQ14(vc.gainDb);
-      }
-      break;
-    case CMD_TRACK_FADE:
-      if (n >= 8) for (auto &vc : voice) if (vc.active && vc.track == u16(1)) {
-        float target = (int16_t)u16(3);
-        int blocks = (int)((uint32_t)u16(5) * OUT_RATE / 1000 / BLOCK);
-        if (blocks < 1) blocks = 1;
-        vc.fadeTargetDb = target;
-        vc.fadeStepDb = (target - vc.gainDb) / blocks;
-        vc.fadeBlocks = blocks;
-        vc.stopAtFadeEnd = m[7];
-      }
-      break;
-    case CMD_RESUME_ALL_SYNC: for (auto &vc : voice) if (vc.active) vc.paused = false; break;
-    case CMD_PIP:
-      if (n >= 2) { pipAmp = (int32_t)(24000L * dbToQ14((int8_t)m[1]) >> 14); pipLeft = PIP_FRAMES; pipPhase = 0; }
-      break;
-    default: break;          // master volume (RPU never sends it), amp power, sample-rate offset, trigger bank
+// Fades move on by whole milliseconds, as in RPU-SP (WAVFile_UpdateFades)
+void updateFades(uint32_t ms) {
+  for (int v = 0; v < VOICES; v++) {
+    Voice &vc = voice[v];
+    if (!vc.active || !vc.fadeStepQ16) continue;
+    vc.gainQ16 += vc.fadeStepQ16 * (int32_t)ms;
+    if ((vc.fadeStepQ16 > 0 && vc.gainQ16 >= vc.targetQ16) || (vc.fadeStepQ16 < 0 && vc.gainQ16 <= vc.targetQ16)) {
+      vc.gainQ16 = vc.targetQ16;
+      vc.fadeStepQ16 = 0;
+      if (vc.stopAfterFade) stopVoice(v);
+    }
   }
 }
 
@@ -556,9 +713,7 @@ void reindex() {
   root.close();
   root.open("/");
   indexCard();
-  memset(present, 0, sizeof present);
-  for (auto &t : tracks) if (t.track < 4096) present[t.track / 8] |= 1 << (t.track % 8);
-  lastTrack = tracks.empty() ? 0 : tracks.back().track;
+  publishIndex();
 }
 
 void closeAll() {
@@ -737,12 +892,11 @@ void takeFileJob() {
 }
 
 void takeCommands() {
-  static Framer f;
-  uint8_t b;
-  while (queue_try_remove(&toPlayer, &b))
-    if (f.take(b)) command(f.pkt + 3, f.len - 4);
+  Msg m;
+  while (queue_try_remove(&toPlayer, &m)) command(m);
 }
 
+uint32_t msLeftover = 0;                 // output frames not yet counted as a whole millisecond (x 1000)
 void mixBlock() {
   int32_t acc[BLOCK * 2];
   memcpy(acc, tail, sizeof acc);                       // the last block of sounds just stopped
@@ -750,8 +904,9 @@ void mixBlock() {
   for (int v = 0; v < VOICES; v++) {
     Voice &vc = voice[v];
     if (!vc.active || vc.paused) continue;
-    int32_t g0 = vc.curQ14, dg = vc.gainQ14 - vc.curQ14;
-    vc.curQ14 = vc.gainQ14;
+    int32_t target = voiceQ14(vc);
+    int32_t g0 = vc.curQ14, dg = target - vc.curQ14;
+    vc.curQ14 = target;
     for (int i = 0; i < BLOCK; i++) {
       int32_t g = g0 + dg * i / BLOCK;
       if (vc.count < 2) {
@@ -767,15 +922,11 @@ void mixBlock() {
       vc.frac += vc.step;
       while (vc.frac >= 65536 && vc.count) { vc.frac -= 65536; vc.head = (vc.head + 1) % BUF_FRAMES; vc.count--; }
     }
-    if (vc.active && vc.fadeBlocks > 0) {
-      vc.gainDb += vc.fadeStepDb;
-      if (--vc.fadeBlocks == 0) {
-        vc.gainDb = vc.fadeTargetDb;
-        if (vc.stopAtFadeEnd) stopVoice(v);
-      }
-      vc.gainQ14 = dbToQ14(vc.gainDb);
-    }
   }
+  msLeftover += BLOCK * 1000;
+  uint32_t ms = msLeftover / OUT_RATE;
+  msLeftover -= ms * OUT_RATE;
+  if (ms) updateFades(ms);
   for (int i = 0; i < BLOCK && pipLeft > 0; i++, pipLeft--) {          // the pip, over whatever plays
     int done = PIP_FRAMES - pipLeft, ramp = done < PIP_RAMP ? done : pipLeft < PIP_RAMP ? pipLeft : PIP_RAMP;
     int32_t a = pipAmp * ramp / PIP_RAMP;
@@ -808,13 +959,13 @@ static void __attribute__((constructor)) QuietDacAtBoot() {
 
 void RPU400Audio::begin(unsigned long) {
   if (started) return;
-  queue_init(&toPlayer, 1, 1024);
-  queue_init(&ended, 2, 64);
+  queue_init(&toPlayer, sizeof(Msg), 128);
+  queue_init(&fromPlayer, sizeof(Note), 128);
   started = true;          // core 1 waits for this in setup1()
 }
 
 int RPU400Audio::available() {
-  if (started) takeEnded();
+  if (started) takeNotes();
   return outCount;
 }
 
@@ -828,7 +979,7 @@ int RPU400Audio::read() {
 
 size_t RPU400Audio::write(const uint8_t *buf, size_t n) {
   if (!started) return n;
-  takeEnded();
+  takeNotes();
   for (size_t i = 0; i < n; i++)
     if (fromGame.take(buf[i])) fromGamePacket(fromGame.pkt, fromGame.len);
   return n;
@@ -850,8 +1001,7 @@ void setup1() {
     sd.end();
   }
   if (cardOk) { shortenLongNames(root, 0, 0); indexCard(); }
-  for (auto &t : tracks) if (t.track < 4096) present[t.track / 8] |= 1 << (t.track % 8);
-  lastTrack = tracks.empty() ? 0 : tracks.back().track;
+  publishIndex();
   indexReady = true;
   unsigned fromSlot = 0;
   for (auto &t : tracks) fromSlot += t.inSlot;
@@ -928,20 +1078,15 @@ extern "C" int PinNode400_AudioStatus(char *out, unsigned int size) {
 // says when it plays), 1 stopped, 2 bad name, 3 not now (the card is busy with files).
 extern "C" int PinNode400_Preview(int op, const char *path) {
   if (!started) return 4;
+  takeNotes();
   for (int i = 0; i < VOICES; i++)
-    if (slot[i].active && slot[i].track == PREVIEW_TRACK) {
-      uint8_t pkt[8] = {SOM1, SOM2, 8, CMD_TRACK_CONTROL, TRK_STOP, (uint8_t)PREVIEW_TRACK, (uint8_t)(PREVIEW_TRACK >> 8), EOM};
-      forward(pkt, 8);
-      freeSlot(i);
-    }
+    if (slot[i].active && slot[i].track == PREVIEW_TRACK) freeSlot(i);
   previewEnd = 0;
   previewOpened = false;
   if (!op) return 1;
   if (!wavPath(path)) return 2;
   if (fileSession) return 3;
-  strlcpy(previewPath, path, sizeof previewPath);
-  __dmb();
-  startTrack(TRK_PLAY_POLY, PREVIEW_TRACK, false);
+  startTrack(TRK_PLAY_POLY, PREVIEW_TRACK, false, path);
   return 0;
 }
 
@@ -949,7 +1094,7 @@ extern "C" int PinNode400_Preview(int op, const char *path) {
 // first answer waits for this), 5 it ended, 6 the file didn't open; 0 nothing new
 extern "C" int PinNode400_PreviewPoll() {
   if (!started) return 0;
-  takeEnded();
+  takeNotes();
   if (previewOpened) { previewOpened = false; return 10; }
   int e = previewEnd;
   previewEnd = 0;
@@ -959,14 +1104,16 @@ extern "C" int PinNode400_PreviewPoll() {
 // PinNode 400: a volume pip (the PinNode library's PinNode_VolumePip, after a volume change)
 extern "C" void PinNode400_Pip(int gainDb) {
   if (!started) return;
-  uint8_t pkt[6] = {SOM1, SOM2, 6, CMD_PIP, (uint8_t)(int8_t)gainDb, EOM};
-  forward(pkt, 6);
+  Msg m = {};
+  m.op = M_PIP;
+  m.gainQ16 = (int32_t)gainDb * 65536;
+  post(m);
 }
 
 // PinNode 400: the card's state for the node's health report (the PinNode library's CARD_STATUS)
 extern "C" int PinNode400_CardStatus(unsigned int *tracksOut) {
   if (!indexReady) return 0;
-  *tracksOut = tracks.size();
+  *tracksOut = trackCount;
   return cardOk ? 1 : 0;
 }
 
