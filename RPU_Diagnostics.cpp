@@ -10,6 +10,24 @@
 //
 ////////////////////////////////////////////////////////////////////////////
 
+enum DiagICIndex {
+  DIAG_IC_U1 = 0,
+  DIAG_IC_U2,
+  DIAG_IC_U5,
+  DIAG_IC_U6,
+  DIAG_IC_U7,
+  DIAG_IC_U8,
+  DIAG_IC_U10,
+  DIAG_IC_U11,
+  DIAG_IC_COUNT
+};
+
+enum DiagICState {
+  DIAG_IC_PENDING = 0,
+  DIAG_IC_PASS,
+  DIAG_IC_FAIL
+};
+
 #if (RPU_OS_HARDWARE_REV == 4) || (RPU_OS_HARDWARE_REV == 102)
 #include <Wire.h>
 #include <Adafruit_GFX.h>
@@ -25,6 +43,11 @@ Adafruit_SH1106G diagDisplay(DIAG_OLED_WIDTH, DIAG_OLED_HEIGHT, &Wire, -1);
 static char diagOLEDBuf[DIAG_OLED_LINES][DIAG_OLED_COLS + 1];
 static uint8_t diagOLEDLineCount = 0;
 static bool diagOLEDReady = false;
+
+static const char* const diagICLabels[DIAG_IC_COUNT] = {
+  "U1", "U2", "U5", "U6", "U7", "U8", "U10", "U11"
+};
+static DiagICState diagICStates[DIAG_IC_COUNT];
 
 void DiagScanI2C() {
   Wire.begin();
@@ -59,6 +82,16 @@ void DiagOLEDInit() {
   }
 }
 
+void DiagOLEDClearLog() {
+  diagOLEDLineCount = 0;
+  for (uint8_t i = 0; i < DIAG_OLED_LINES; i++) {
+    diagOLEDBuf[i][0] = '\0';
+  }
+  if (!diagOLEDReady) return;
+  diagDisplay.clearDisplay();
+  diagDisplay.display();
+}
+
 void DiagOLEDPrintLine(const char* text) {
   if (!diagOLEDReady) return;
 
@@ -75,11 +108,166 @@ void DiagOLEDPrintLine(const char* text) {
   }
 
   diagDisplay.clearDisplay();
+  diagDisplay.setTextColor(SH110X_WHITE);
   for (uint8_t i = 0; i < diagOLEDLineCount; i++) {
     diagDisplay.setCursor(0, i * 8);
     diagDisplay.print(diagOLEDBuf[i]);
   }
   diagDisplay.display();
+}
+
+void DiagOLEDDrawICChip(int16_t x, int16_t y, int16_t w, int16_t h) {
+  // IC body
+  diagDisplay.drawRect(x, y, w, h, SH110X_WHITE);
+  // Pin-1 orientation notch at top center
+  diagDisplay.drawCircle(x + (w / 2), y, 3, SH110X_WHITE);
+  diagDisplay.fillRect(x + (w / 2) - 3, y - 3, 7, 3, SH110X_BLACK);
+
+  // Side pins
+  for (int16_t py = y + 6; py <= y + h - 6; py += 6) {
+    diagDisplay.drawFastHLine(x - 3, py, 3, SH110X_WHITE);
+    diagDisplay.drawFastHLine(x + w, py, 3, SH110X_WHITE);
+  }
+}
+
+void DiagOLEDShowBusStrobe() {
+  if (!diagOLEDReady) return;
+
+  const int16_t leftX = 8;
+  const int16_t rightX = 96;
+  const int16_t icY = 12;
+  const int16_t icW = 24;
+  const int16_t icH = 44;
+  const int16_t lineStartX = leftX + icW + 4;
+  const int16_t lineEndX = rightX - 4;
+  const uint8_t numLines = 6;
+  const int16_t lineY[numLines] = { 18, 24, 30, 36, 42, 48 };
+
+  // Strobe through solid and dotted connecting lines for 1 second (10 x 100ms)
+  for (uint8_t frame = 0; frame < 10; frame++) {
+    diagDisplay.clearDisplay();
+    diagDisplay.setTextColor(SH110X_WHITE);
+    diagDisplay.setCursor(34, 0);
+    diagDisplay.print(F("BUS TEST"));
+
+    DiagOLEDDrawICChip(leftX, icY, icW, icH);
+    DiagOLEDDrawICChip(rightX, icY, icW, icH);
+
+    uint8_t activeLine = frame % numLines;
+    for (uint8_t l = 0; l < numLines; l++) {
+      if (l == activeLine) {
+        // Solid line
+        diagDisplay.drawFastHLine(lineStartX, lineY[l], lineEndX - lineStartX, SH110X_WHITE);
+      } else {
+        // Dotted line
+        int16_t offset = (frame + l) % 4;
+        for (int16_t x = lineStartX + offset; x < lineEndX; x += 4) {
+          diagDisplay.drawPixel(x, lineY[l], SH110X_WHITE);
+        }
+      }
+    }
+
+    diagDisplay.display();
+    delay(100);
+  }
+}
+
+void DiagOLEDShowBusResult(bool passed, const char* errMsg) {
+  if (!diagOLEDReady) return;
+
+  if (passed) {
+    // Flash "Bus connections GOOD" for 1.5 seconds (3 cycles of 250ms on / 250ms off)
+    for (uint8_t i = 0; i < 3; i++) {
+      diagDisplay.clearDisplay();
+      diagDisplay.drawRect(2, 18, 124, 28, SH110X_WHITE);
+      diagDisplay.setTextColor(SH110X_WHITE);
+      diagDisplay.setCursor(4, 28);
+      diagDisplay.print(F("Bus connections GOOD"));
+      diagDisplay.display();
+      delay(250);
+
+      diagDisplay.clearDisplay();
+      diagDisplay.display();
+      delay(250);
+    }
+  } else {
+    // Box with error message
+    diagDisplay.clearDisplay();
+    diagDisplay.fillRect(4, 12, 120, 40, SH110X_BLACK);
+    diagDisplay.drawRect(4, 12, 120, 40, SH110X_WHITE);
+    diagDisplay.setTextColor(SH110X_WHITE);
+    diagDisplay.setCursor(34, 18);
+    diagDisplay.print(F("BUS ERROR"));
+    diagDisplay.setCursor(10, 34);
+    if (errMsg && errMsg[0] != '\0') {
+      diagDisplay.print(errMsg);
+    } else {
+      diagDisplay.print(F("Bus fault"));
+    }
+    diagDisplay.display();
+  }
+}
+
+void DiagOLEDDrawICGrid() {
+  if (!diagOLEDReady) return;
+
+  const int16_t boxW = 28;
+  const int16_t boxH = 22;
+  const int16_t colX[4] = { 2, 34, 66, 98 };
+  const int16_t rowY[2] = { 14, 40 };
+
+  diagDisplay.clearDisplay();
+  diagDisplay.setTextColor(SH110X_WHITE);
+  diagDisplay.setCursor(22, 2);
+  diagDisplay.print(F("IC DIAGNOSTICS"));
+
+  for (uint8_t i = 0; i < DIAG_IC_COUNT; i++) {
+    int16_t x = colX[i % 4];
+    int16_t y = rowY[i / 4];
+    const char* label = diagICLabels[i];
+    int16_t textW = (int16_t)strlen(label) * 6;
+    int16_t tx = x + (boxW - textW) / 2;
+    int16_t ty = y + (boxH - 8) / 2;
+
+    if (diagICStates[i] == DIAG_IC_PASS) {
+      // Filled white box with inverted (black) label
+      diagDisplay.fillRect(x, y, boxW, boxH, SH110X_WHITE);
+      diagDisplay.setTextColor(SH110X_BLACK);
+      diagDisplay.setCursor(tx, ty);
+      diagDisplay.print(label);
+    } else if (diagICStates[i] == DIAG_IC_FAIL) {
+      // White outline, black interior, label, and X through it
+      diagDisplay.fillRect(x, y, boxW, boxH, SH110X_BLACK);
+      diagDisplay.drawRect(x, y, boxW, boxH, SH110X_WHITE);
+      diagDisplay.setTextColor(SH110X_WHITE);
+      diagDisplay.setCursor(tx, ty);
+      diagDisplay.print(label);
+      diagDisplay.drawLine(x, y, x + boxW - 1, y + boxH - 1, SH110X_WHITE);
+      diagDisplay.drawLine(x + boxW - 1, y, x, y + boxH - 1, SH110X_WHITE);
+    } else {
+      // Pending: white outline, black interior, white label
+      diagDisplay.fillRect(x, y, boxW, boxH, SH110X_BLACK);
+      diagDisplay.drawRect(x, y, boxW, boxH, SH110X_WHITE);
+      diagDisplay.setTextColor(SH110X_WHITE);
+      diagDisplay.setCursor(tx, ty);
+      diagDisplay.print(label);
+    }
+  }
+
+  diagDisplay.display();
+}
+
+void DiagOLEDInitICGrid() {
+  for (uint8_t i = 0; i < DIAG_IC_COUNT; i++) {
+    diagICStates[i] = DIAG_IC_PENDING;
+  }
+  DiagOLEDDrawICGrid();
+}
+
+void DiagOLEDSetICState(DiagICIndex ic, DiagICState state) {
+  if (ic >= DIAG_IC_COUNT) return;
+  diagICStates[ic] = state;
+  DiagOLEDDrawICGrid();
 }
 #endif
 
@@ -159,7 +347,7 @@ void DiagClearBus() {
 void DiagInitControlAndHalt() {
 #if (RPU_OS_HARDWARE_REV == 1) || (RPU_OS_HARDWARE_REV == 2)
   // Rev 1 & 2 use a physical switch for /HALT
-  DiagLog("HALT: physical switch");
+  Serial.println(F("HALT: physical switch"));
 #elif (RPU_OS_HARDWARE_REV == 3)
   pinMode(3, INPUT);          // PHI2 (CLOCK)
   pinMode(4, OUTPUT);         // VMA
@@ -167,7 +355,7 @@ void DiagInitControlAndHalt() {
   pinMode(14, OUTPUT);        // /HALT
   digitalWrite(14, LOW);      // Assert /HALT to take bus control
   delay(10);
-  DiagLog("/HALT asserted (D14)");
+  Serial.println(F("/HALT asserted (D14)"));
 #elif (RPU_OS_HARDWARE_REV == 100)
   pinMode(3, INPUT);          // PHI2
   pinMode(4, OUTPUT);         // VMA
@@ -177,7 +365,7 @@ void DiagInitControlAndHalt() {
   pinMode(14, OUTPUT);        // /HALT
   digitalWrite(14, LOW);      // Assert /HALT
   delay(10);
-  DiagLog("/HALT asserted (100)");
+  Serial.println(F("/HALT asserted (100)"));
 #elif (RPU_OS_HARDWARE_REV == 4) || (RPU_OS_HARDWARE_REV == 101) || (RPU_OS_HARDWARE_REV == 102)
   pinMode(39, INPUT);         // PHI2
   pinMode(40, OUTPUT);        // VMA
@@ -190,12 +378,12 @@ void DiagInitControlAndHalt() {
   #if (RPU_OS_HARDWARE_REV == 101) || (RPU_OS_HARDWARE_REV == 102)
     pinMode(43, INPUT);       // BA
     if (digitalRead(43) == HIGH) {
-      DiagLog("/HALT OK (BA HIGH)");
+      Serial.println(F("/HALT OK (BA HIGH)"));
     } else {
-      DiagLog("/HALT set (BA LOW)");
+      Serial.println(F("/HALT set (BA LOW)"));
     }
   #else
-    DiagLog("/HALT asserted (Rev4)");
+    Serial.println(F("/HALT asserted (Rev4)"));
   #endif
 #endif
 
@@ -231,7 +419,7 @@ void DiagCheckPHI2Clock() {
   unsigned long freqHz = edges * 100UL;
   char buf[32];
   snprintf(buf, sizeof(buf), "PHI2: %lu kHz", freqHz / 1000UL);
-  DiagLog(buf);
+  Serial.println(buf);
 #endif
 }
 
@@ -259,14 +447,19 @@ bool DiagTestBusCrosstalk() {
   };
 
   char lineBuf[48];
+  char firstErr[24] = "";
   bool busError = false;
   bool stuckLow[BUS_COUNT];
+
+  Serial.println(F("Testing bus lines..."));
+#if (RPU_OS_HARDWARE_REV == 4) || (RPU_OS_HARDWARE_REV == 102)
+  DiagOLEDShowBusStrobe();
+#endif
 
   // Hold VMA LOW so address decoding stays disabled during bus checks
   DiagSetVMA(false);
 
   // 1. Check for lines stuck LOW
-  DiagLog("Testing bus lines...");
   for (uint8_t i = 0; i < BUS_COUNT; i++) {
     pinMode(busPins[i], INPUT_PULLUP);
   }
@@ -276,7 +469,11 @@ bool DiagTestBusCrosstalk() {
     stuckLow[i] = (digitalRead(busPins[i]) == LOW);
     if (stuckLow[i]) {
       snprintf(lineBuf, sizeof(lineBuf), "BUS LOW: %s", busNames[i]);
-      DiagLog(lineBuf);
+      Serial.println(lineBuf);
+      if (!busError) {
+        strncpy(firstErr, lineBuf, sizeof(firstErr) - 1);
+        firstErr[sizeof(firstErr) - 1] = '\0';
+      }
       busError = true;
     }
   }
@@ -293,7 +490,11 @@ bool DiagTestBusCrosstalk() {
       if (i == j || stuckLow[j]) continue;
       if (digitalRead(busPins[j]) == LOW) {
         snprintf(lineBuf, sizeof(lineBuf), "BLEED: %s -> %s", busNames[i], busNames[j]);
-        DiagLog(lineBuf);
+        Serial.println(lineBuf);
+        if (!busError) {
+          strncpy(firstErr, lineBuf, sizeof(firstErr) - 1);
+          firstErr[sizeof(firstErr) - 1] = '\0';
+        }
         busError = true;
       }
     }
@@ -311,11 +512,14 @@ bool DiagTestBusCrosstalk() {
   digitalWrite(PIN_RW, HIGH);
 
   if (!busError) {
-    DiagLog("Bus lines: OK");
+    Serial.println(F("Bus connections GOOD"));
   }
+#if (RPU_OS_HARDWARE_REV == 4) || (RPU_OS_HARDWARE_REV == 102)
+  DiagOLEDShowBusResult(!busError, firstErr);
+#endif
   return !busError;
 #else
-  DiagLog("Bus test skipped");
+  Serial.println(F("Bus test skipped"));
   return true;
 #endif
 }
@@ -546,25 +750,30 @@ void RunBallyMPUDiagnostics() {
 #endif
 
   char lineBuf[48];
-  DiagLog("Bally MPU Diagnostics");
+  Serial.println(F("Bally MPU Diagnostics"));
 
   DiagInitControlAndHalt();
   DiagCheckPHI2Clock();
 
   if (!DiagTestBusCrosstalk()) {
-    DiagLog("Bus ERR: Halting");
+    Serial.println(F("Bus ERR: Halting"));
     return;
   }
 
+  // Show the 8-IC diagnostic grid (U1, U2, U5, U6, U7, U8, U10, U11)
+#if (RPU_OS_HARDWARE_REV == 4) || (RPU_OS_HARDWARE_REV == 102)
+  DiagOLEDInitICGrid();
+#endif
+
   // U7 6810 Scratchpad RAM Test (0x0000 - 0x007F)
-  DiagLog("Testing U7 6810...");
+  Serial.println(F("Testing U7 6810..."));
   bool u7Ok = true;
   for (uint16_t addr = 0x0000; addr <= 0x007F; addr++) {
     RPU_DataWrite(addr, 0x55);
     byte val = RPU_DataRead(addr);
     if (val != 0x55) {
       snprintf(lineBuf, sizeof(lineBuf), "U7 ERR %04X R:%02X", addr, val);
-      DiagLog(lineBuf);
+      Serial.println(lineBuf);
       u7Ok = false;
       break;
     }
@@ -572,23 +781,27 @@ void RunBallyMPUDiagnostics() {
     val = RPU_DataRead(addr);
     if (val != 0xAA) {
       snprintf(lineBuf, sizeof(lineBuf), "U7 ERR %04X R:%02X", addr, val);
-      DiagLog(lineBuf);
+      Serial.println(lineBuf);
       u7Ok = false;
       break;
     }
   }
-  if (u7Ok) DiagLog("U7 6810 RAM: OK");
+  if (u7Ok) Serial.println(F("U7 6810 RAM: OK"));
+#if (RPU_OS_HARDWARE_REV == 4) || (RPU_OS_HARDWARE_REV == 102)
+  DiagOLEDSetICState(DIAG_IC_U7, u7Ok ? DIAG_IC_PASS : DIAG_IC_FAIL);
+#endif
 
-  // 2. U8 5101 CMOS RAM Test (Non-Destructive)
-  if (DiagTestCMOSRAMNonDestructive()) {
-    DiagLog("U8 5101 CMOS: OK");
-  } else {
-    DiagLog("U8 5101 CMOS: ERR");
-  }
+  // U8 5101 CMOS RAM Test (Non-Destructive)
+  bool u8Ok = DiagTestCMOSRAMNonDestructive();
+  Serial.println(u8Ok ? F("U8 5101 CMOS: OK") : F("U8 5101 CMOS: ERR"));
+#if (RPU_OS_HARDWARE_REV == 4) || (RPU_OS_HARDWARE_REV == 102)
+  DiagOLEDSetICState(DIAG_IC_U8, u8Ok ? DIAG_IC_PASS : DIAG_IC_FAIL);
+#endif
 
   // PIA U10 (0x0088) and U11 (0x0090) DDR Tests
   const uint16_t piaAddrs[2] = { 0x0088, 0x0090 };
   const char* piaShort[2] = { "U10", "U11" };
+  const DiagICIndex piaIcons[2] = { DIAG_IC_U10, DIAG_IC_U11 };
   for (int p = 0; p < 2; p++) {
     uint16_t base = piaAddrs[p];
     RPU_DataWrite(base + 1, 0x00); // Select DDRA
@@ -597,26 +810,48 @@ void RunBallyMPUDiagnostics() {
     RPU_DataWrite(base + 2, 0x55);
     byte ddra = RPU_DataRead(base);
     byte ddrb = RPU_DataRead(base + 2);
-    if (ddra == 0x55 && ddrb == 0x55) {
+    bool piaOk = (ddra == 0x55 && ddrb == 0x55);
+    if (piaOk) {
       snprintf(lineBuf, sizeof(lineBuf), "PIA %s: OK", piaShort[p]);
-      DiagLog(lineBuf);
+      Serial.println(lineBuf);
     } else {
       snprintf(lineBuf, sizeof(lineBuf), "PIA %s ERR %02X/%02X", piaShort[p], ddra, ddrb);
-      DiagLog(lineBuf);
+      Serial.println(lineBuf);
     }
+#if (RPU_OS_HARDWARE_REV == 4) || (RPU_OS_HARDWARE_REV == 102)
+    DiagOLEDSetICState(piaIcons[p], piaOk ? DIAG_IC_PASS : DIAG_IC_FAIL);
+#endif
   }
 
-  // ROM 16-bit Additive Checksums
+  // ROM 16-bit Additive Checksums (U2 and U6)
   const uint16_t romStarts[4] = { 0x1000, 0x1800, 0x5000, 0x5800 };
   const char* romNames[4] = { "U2L", "U6L", "U2H", "U6H" };
+  bool u2Ok = true;
+  bool u6Ok = true;
   for (int r = 0; r < 4; r++) {
     uint16_t sum = 0;
     for (uint16_t addr = romStarts[r]; addr < romStarts[r] + 0x0800; addr++) {
       sum += RPU_DataRead(addr);
     }
     snprintf(lineBuf, sizeof(lineBuf), "ROM %s: 0x%04X", romNames[r], sum);
-    DiagLog(lineBuf);
+    Serial.println(lineBuf);
+
+    // Treat all-0x00 (sum 0x0000) or all-0xFF (sum 0xF800) as missing/failed ROM
+    bool halfOk = (sum != 0x0000 && sum != 0xF800);
+    if (r == 0 || r == 2) u2Ok = u2Ok && halfOk;
+    if (r == 1 || r == 3) u6Ok = u6Ok && halfOk;
   }
+#if (RPU_OS_HARDWARE_REV == 4) || (RPU_OS_HARDWARE_REV == 102)
+  DiagOLEDSetICState(DIAG_IC_U2, u2Ok ? DIAG_IC_PASS : DIAG_IC_FAIL);
+  DiagOLEDSetICState(DIAG_IC_U6, u6Ok ? DIAG_IC_PASS : DIAG_IC_FAIL);
+#endif
+
+  // Pause 5 seconds to view IC test results before interactive prompts
+  delay(5000);
+
+#if (RPU_OS_HARDWARE_REV == 4) || (RPU_OS_HARDWARE_REV == 102)
+  DiagOLEDClearLog();
+#endif
 
   // Conditional Interactive Tests
   DiagLog("PIA Select Test? y/n");
