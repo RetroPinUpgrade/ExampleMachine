@@ -48,13 +48,22 @@ enum {
   CMD_MAIN_VOLUME = 0x05, CMD_GET_STATUS = 0x07, CMD_TRACK_VOLUME = 0x08, CMD_AMP_POWER = 0x09,
   CMD_TRACK_FADE = 0x0A, CMD_RESUME_ALL_SYNC = 0x0B, CMD_SAMPLERATE_OFFSET = 0x0C, CMD_TRACK_CONTROL_EX = 0x0D,
   CMD_SET_REPORTING = 0x0E, CMD_SET_TRIGGER_BANK = 0x0F,
+  CMD_PLAY_EX = 0x60, CMD_CLASS_GAIN = 0x61, CMD_DUCK_RULE = 0x62, CMD_STOP_CLASS = 0x65, CMD_SET_EVENTS_FLAGS = 0x66,
 };
-enum { RSP_VERSION_STRING = 0x81, RSP_SYSTEM_INFO = 0x82, RSP_STATUS = 0x83, RSP_TRACK_REPORT = 0x84 };
+enum { RSP_VERSION_STRING = 0x81, RSP_SYSTEM_INFO = 0x82, RSP_STATUS = 0x83, RSP_TRACK_REPORT = 0x84, RSP_EVENT = 0x8A };
 // Track Control codes (0x03 / 0x0D)
 enum { TRK_PLAY_SOLO, TRK_PLAY_POLY, TRK_PAUSE, TRK_RESUME, TRK_STOP, TRK_LOOP_ON, TRK_LOOP_OFF, TRK_LOAD };
 // Sound classes (RPU-SP numbering). A WAV Trigger play is an SFX at priority 128.
 enum { CLASS_SFX = 0, CLASS_CALLOUT = 1, CLASS_MUSIC = 2, NUM_CLASSES = 3, CLASS_NONE = 0xFF };
 const uint8_t WT_PRIORITY = 128;
+// Play Ex flags (0x60)
+enum { PX_LOOP = 0x01, PX_LOCK = 0x02, PX_SOLO_IN_CLASS = 0x04, PX_WAIT_FOR_BAR = 0x08, PX_CROSSFADE = 0x10,
+       PX_REPLACE_EARLIER = 0x20, PX_PAUSE = 0x40 };
+const uint16_t CROSSFADE_MS = 500;       // RPU-SP's crossfade, out and in
+// Events (0x8A) and their bits in 0x66's mask
+enum { EVT_TRACK_FINISHED = 1, EVT_LOOPING, EVT_MUSIC_CHANGED, EVT_DUCKING_CHANGE, EVT_STARTED, EVT_STAGED_PAUSED };
+const uint8_t EVT_MASK[7] = {0, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20};
+const int CALLOUT_QUEUE = 8;
 const uint32_t TUID_BASE = 0x00010000UL;
 const int GAIN_MIN_DB = -70, GAIN_MAX_DB = 10;
 
@@ -83,16 +92,21 @@ struct Framer {
 // ---------------------------------------------------------------- between the cores
 // Core 0 (the game's side) decides everything a game can ask about: which voice, its class, priority and
 // TUID, what's queued. Core 1 (the player) is told what to play on which voice, and says when a voice ends.
-enum { M_START = 1, M_STOP, M_PAUSE, M_RESUME, M_LOOP, M_VOLUME, M_FADE, M_MASTER, M_PIP };
+enum { M_START = 1, M_STOP, M_PAUSE, M_RESUME, M_LOOP, M_VOLUME, M_FADE, M_MASTER, M_PIP, M_CLASS_GAIN, M_DUCK_RULE };
+// M_FADE's flag bits
+enum { FADE_STOP = 1, FADE_STEP_DOWN = 2 };   // stop at the end; a step of at least -1 (stop-class and crossfade)
 struct Msg {
   uint8_t op, v, gen;                    // the voice, and core 0's number for this start of it
-  uint8_t flag;                          // M_START: paused; M_LOOP: on; M_FADE: stop at the end
+  uint8_t flag;                          // M_START: paused; M_LOOP: on; M_FADE: FADE_ bits; M_DUCK_RULE: ducking class
+  uint8_t cls;                           // M_START, M_CLASS_GAIN; M_DUCK_RULE: the ducked class
   uint16_t track;
-  uint16_t ms;                           // M_FADE
-  int32_t gainQ16;                       // dB in Q16: M_START, M_VOLUME, M_FADE (target), M_MASTER, M_PIP
+  uint16_t ms;                           // M_FADE, M_CLASS_GAIN; M_START: fade in from silence; M_DUCK_RULE: attack
+  uint16_t ms2;                          // M_DUCK_RULE: release
+  int32_t gainQ16;                       // dB in Q16: M_START, M_VOLUME, M_FADE (target), M_MASTER, M_PIP, M_CLASS_GAIN;
+                                         // M_DUCK_RULE: whole dB
   char path[48];                         // M_START: a file by its path (the app's preview), else ""
 };
-enum { N_ENDED = 1 };
+enum { N_ENDED = 1, N_DUCK };            // a voice ended; a class's ducking changed (v = the class, data = on)
 struct Note { uint8_t kind, v, gen, data; };
 
 queue_t toPlayer;                        // core 0 -> 1: Msg
@@ -125,10 +139,12 @@ volatile bool silenced = false;          // the node is about to halt the RP (an
 // Core 0 hands out the voices and answers the game's questions itself, so "is it playing?" is right the
 // moment the game has asked for a track. Asked over to core 1, the game's loop sees "not playing" before
 // core 1 has started it, and starts it again, thousands of times (the WAV Trigger has the same race; the
-// Mega's loop is slow enough to hide it).
+// Mega's loop is slow enough to hide it). The voice table, classes, priorities, TUIDs and the callout queue
+// all live here, following RPU-SP's WAVFilePlayer.c; core 1 only plays.
 struct Slot {
   bool active, locked, paused;
   bool reportedOn;                       // the game has had its 0x84 "playing"
+  bool justFreed;                        // stopped by this packet: RPU-SP's STOPPING, not free until the packet is done
   uint16_t track;
   uint8_t gen, cls, prio;
   uint32_t order, tuid;
@@ -143,6 +159,10 @@ Slot slot[VOICES];
 uint32_t slotOrder = 0;
 uint32_t nextTuid = TUID_BASE;
 bool reporting = false;
+uint8_t eventMask[NUM_CLASSES];          // 0x66, per class
+struct Callout { bool inUse; uint16_t track; uint8_t flags; int16_t gainDb; uint8_t prio; };
+Callout calloutQueue[CALLOUT_QUEUE];     // callouts waiting for the one playing
+bool calloutEnded = false;               // a callout voice stopped: the next may start (after this packet)
 uint8_t outBuf[1024];                    // replies for the game to read
 int outHead = 0, outCount = 0;
 Framer fromGame;
@@ -171,6 +191,15 @@ void report(int v, bool on) {
   reply(m, 5);
 }
 
+// 0x8A: event, track, TUID, class, [data], when the game asked for it in that class (0x66)
+void event(uint8_t id, uint16_t track, uint32_t tuid, uint8_t cls, bool hasData = false, uint8_t data = 0) {
+  if (cls >= NUM_CLASSES || !(eventMask[cls] & EVT_MASK[id])) return;
+  uint8_t m[10] = {RSP_EVENT, id, (uint8_t)track, (uint8_t)(track >> 8), (uint8_t)tuid, (uint8_t)(tuid >> 8),
+                   (uint8_t)(tuid >> 16), (uint8_t)(tuid >> 24), cls, data};
+  reply(m, hasData ? 10 : 9);
+}
+void slotEvent(uint8_t id, int v) { event(id, slot[v].track, slot[v].tuid, slot[v].cls); }
+
 void post(Msg &m) {
   if (!queue_try_add(&toPlayer, &m)) dropsIn++;      // core 1 stuck
 }
@@ -180,26 +209,24 @@ void postVoice(uint8_t op, int v, uint8_t flag = 0, int32_t gainQ16 = 0, uint16_
   post(m);
 }
 
-// A voice is over, as far as the game is concerned: its 0x84 "stopped", and core 1 stops it
-void freeSlot(int v, bool tellPlayer = true) {
+// A voice is over, as far as the game is concerned, and core 1 stops it. How RPU-SP tells the game
+// depends on why: most stops send the 0x84 "stopped" and a FINISHED event, a few only the 0x84, and a
+// voice taken by a higher priority sound goes without a word.
+enum { TELL_FINISHED, TELL_REPORT, TELL_NOTHING };
+void freeSlot(int v, int tell = TELL_FINISHED, bool tellPlayer = true, bool now = false) {
   Slot &s = slot[v];
   if (!s.active) return;
-  report(v, false);
+  if (tell != TELL_NOTHING) report(v, false);
+  if (tell == TELL_FINISHED) slotEvent(EVT_TRACK_FINISHED, v);
   s.active = false;
+  s.justFreed = !now;
+  if (s.cls == CLASS_CALLOUT) calloutEnded = true;
   if (s.track == PREVIEW_TRACK) previewEnd = previewFailed ? 6 : 5;   // NO_FILE : ENDED
   if (tellPlayer) postVoice(M_STOP, v);
 }
 
-void takeNotes() {
-  Note n;
-  while (queue_try_remove(&fromPlayer, &n)) {
-    if (n.v >= VOICES || !slot[n.v].active || slot[n.v].gen != n.gen) continue;   // an old start of that voice
-    if (n.kind == N_ENDED) freeSlot(n.v, false);
-  }
-}
-
 bool onCard(uint16_t track) {
-  return !indexReady || (track <= MAX_TRACKS && (present[track / 8] & (1 << (track % 8))));
+  return track && (!indexReady || (track <= MAX_TRACKS && (present[track / 8] & (1 << (track % 8)))));
 }
 
 int32_t dbQ16(int db) {
@@ -208,33 +235,148 @@ int32_t dbQ16(int db) {
   return (int32_t)db * 65536;
 }
 
+// sounding: on a voice and not held (paused or staged)
+bool classPlaying(uint8_t cls) {
+  for (auto &s : slot) if (s.active && s.cls == cls && !s.paused) return true;
+  return false;
+}
+
 // Starts a track (or the preview's file) on voice v: core 0's record first, then core 1 is told
-void startOn(int v, uint16_t track, uint8_t cls, uint8_t prio, bool lock, bool paused, int gainDb, const char *path) {
+void startOn(int v, uint16_t track, uint8_t cls, uint8_t prio, uint8_t flags, int gainDb, const char *path,
+             uint16_t fadeInMs = 0) {
   Slot &s = slot[v];
-  s.active = true; s.locked = lock; s.paused = paused; s.reportedOn = false;
+  bool paused = flags & PX_PAUSE;
+  s.active = true; s.locked = flags & PX_LOCK; s.paused = paused; s.reportedOn = false; s.justFreed = false;
   s.track = track; s.cls = cls; s.prio = prio; s.gen++; s.order = slotOrder++;
   s.tuid = newTuid();
   Msg m = {};
-  m.op = M_START; m.v = v; m.gen = s.gen; m.flag = paused; m.track = track; m.gainQ16 = dbQ16(gainDb);
+  m.op = M_START; m.v = v; m.gen = s.gen; m.flag = paused; m.cls = cls; m.track = track; m.gainQ16 = dbQ16(gainDb);
+  m.ms = fadeInMs;
+  if (flags & PX_LOOP) m.flag |= 2;
   if (path) strlcpy(m.path, path, sizeof m.path);
   post(m);
-  if (!paused) report(v, true);
+  if (paused) { slotEvent(EVT_STAGED_PAUSED, v); return; }
+  report(v, true);
+  slotEvent(EVT_STARTED, v);
+  if (cls == CLASS_MUSIC) slotEvent(EVT_MUSIC_CHANGED, v);
 }
 
-// A WAV Trigger play (0x03 / 0x0D): as the WAV Trigger, when every voice is busy the oldest unlocked one
-// gives way. (RPU-SP drops the new sound instead.)
+// 0x04, and RPU-SP's play-solo: every voice now, and the callout queue
+void stopAll() {
+  for (int v = 0; v < VOICES; v++) freeSlot(v, TELL_FINISHED, true, true);
+  for (auto &c : calloutQueue) c.inUse = false;
+}
+
+// RPU-SP's voice choice (AllocateVoiceSlot): a free voice; else an SFX takes the unlocked SFX voice of the
+// lowest priority below its own; a callout or music takes any unlocked SFX voice. -1: none.
+int voiceFor(uint8_t cls, uint8_t prio) {
+  for (int i = 0; i < VOICES; i++) if (!slot[i].active && !slot[i].justFreed) return i;
+  int victim = -1;
+  if (cls == CLASS_SFX) {
+    uint8_t lowest = prio;
+    for (int i = 0; i < VOICES; i++)
+      if (slot[i].active && slot[i].cls == CLASS_SFX && !slot[i].locked && slot[i].prio < lowest) { lowest = slot[i].prio; victim = i; }
+  } else {
+    for (int i = 0; i < VOICES && victim < 0; i++)
+      if (slot[i].active && slot[i].cls == CLASS_SFX && !slot[i].locked) victim = i;
+  }
+  if (victim >= 0) freeSlot(victim, TELL_NOTHING, true, true);   // taken over: no report (as RPU-SP)
+  return victim;
+}
+
+// A WAV Trigger play (0x03 / 0x0D): an SFX at priority 128. When every voice is busy the oldest unlocked one
+// gives way, as on the WAV Trigger (RPU-SP drops the new sound instead).
 void startTrack(uint8_t code, uint16_t track, bool lock, const char *path = nullptr) {
   if (track != PREVIEW_TRACK && !onCard(track)) return;
-  if (code == TRK_PLAY_SOLO) for (int i = 0; i < VOICES; i++) freeSlot(i);
+  if (code == TRK_PLAY_SOLO) stopAll();
   int v = -1;
-  for (int i = 0; i < VOICES && v < 0; i++) if (!slot[i].active) v = i;
+  for (int i = 0; i < VOICES && v < 0; i++) if (!slot[i].active && !slot[i].justFreed) v = i;
   if (v < 0) {
     for (int i = 0; i < VOICES; i++)
-      if (!slot[i].locked && (v < 0 || slot[i].order < slot[v].order)) v = i;
+      if (slot[i].active && !slot[i].locked && (v < 0 || slot[i].order < slot[v].order)) v = i;
     if (v < 0) return;
-    freeSlot(v);
+    freeSlot(v, TELL_REPORT, true, true);
   }
-  startOn(v, track, track == PREVIEW_TRACK ? CLASS_NONE : CLASS_SFX, WT_PRIORITY, lock, code == TRK_LOAD, 0, path);
+  uint8_t flags = (lock ? PX_LOCK : 0) | (code == TRK_LOAD ? PX_PAUSE : 0);
+  startOn(v, track, track == PREVIEW_TRACK ? CLASS_NONE : CLASS_SFX, WT_PRIORITY, flags, 0, path);
+}
+
+void enqueueCallout(uint16_t track, uint8_t flags, int16_t gainDb, uint8_t prio) {
+  int at = -1;
+  for (int i = 0; i < CALLOUT_QUEUE && at < 0; i++) if (!calloutQueue[i].inUse) at = i;
+  if (at < 0) {                                        // full: the lowest below this one gives way
+    uint8_t lowest = prio;
+    for (int i = 0; i < CALLOUT_QUEUE; i++) if (calloutQueue[i].prio < lowest) { lowest = calloutQueue[i].prio; at = i; }
+  }
+  if (at >= 0) calloutQueue[at] = {true, track, flags, gainDb, prio};
+}
+
+// 0x60 Play Ex, RPU-SP's WAVFile_PlayEx
+void playEx(uint16_t track, uint8_t cls, uint8_t flags, int16_t gainDb, uint8_t prio) {
+  if (cls >= NUM_CLASSES) return;
+  // a callout waits for one of the same or higher priority, and replaces a lower one
+  if (cls == CLASS_CALLOUT && !(flags & PX_PAUSE)) {
+    for (int v = 0; v < VOICES; v++) {
+      Slot &s = slot[v];
+      if (!s.active || s.cls != CLASS_CALLOUT || s.paused) continue;
+      if (s.prio >= prio) { enqueueCallout(track, flags, gainDb, prio); return; }
+      freeSlot(v, TELL_REPORT);
+    }
+  }
+  if (flags & PX_REPLACE_EARLIER)
+    for (int v = 0; v < VOICES; v++) if (slot[v].active && slot[v].track == track) freeSlot(v, TELL_REPORT);
+  // music replaces music (unless it's staged or waits for the bar); solo-in-class clears its class
+  bool crossfade = false;
+  if ((flags & PX_SOLO_IN_CLASS) || (cls == CLASS_MUSIC && !(flags & (PX_PAUSE | PX_WAIT_FOR_BAR)))) {
+    for (int v = 0; v < VOICES; v++) {
+      Slot &s = slot[v];
+      if (!s.active || s.cls != cls || s.paused) continue;
+      if ((flags & PX_CROSSFADE) && (flags & PX_SOLO_IN_CLASS)) {
+        postVoice(M_FADE, v, FADE_STOP | FADE_STEP_DOWN, GAIN_MIN_DB * 65536, CROSSFADE_MS);
+        crossfade = true;
+      } else {
+        freeSlot(v, TELL_REPORT);
+      }
+    }
+  }
+  if (!onCard(track)) return;
+  int v = voiceFor(cls, prio);
+  if (v < 0) return;
+  startOn(v, track, cls, prio, flags, gainDb, nullptr, crossfade && !(flags & PX_PAUSE) ? CROSSFADE_MS : 0);
+}
+
+// The next queued callout, best priority first, once no callout sounds (RPU-SP's PopNextCallout)
+void popNextCallout() {
+  calloutEnded = false;
+  if (classPlaying(CLASS_CALLOUT)) return;
+  int best = -1;
+  for (int i = 0; i < CALLOUT_QUEUE; i++)
+    if (calloutQueue[i].inUse && (best < 0 || calloutQueue[i].prio > calloutQueue[best].prio)) best = i;
+  if (best < 0) return;
+  Callout c = calloutQueue[best];
+  calloutQueue[best].inUse = false;
+  if (!onCard(c.track)) return;
+  int v = voiceFor(CLASS_CALLOUT, c.prio);
+  if (v >= 0) startOn(v, c.track, CLASS_CALLOUT, c.prio, c.flags, c.gainDb, nullptr);
+}
+
+// what's left once a packet (or core 1's news) has been dealt with: the stopped voices are free (RPU-SP
+// frees its STOPPING voices in WAVFile_RefillVoices), then the next callout may start
+void settle() {
+  for (auto &s : slot) s.justFreed = false;
+  if (calloutEnded) popNextCallout();
+}
+
+void takeNotes() {
+  Note n;
+  bool any = false;
+  while (queue_try_remove(&fromPlayer, &n)) {
+    any = true;
+    if (n.kind == N_DUCK) { event(EVT_DUCKING_CHANGE, 0, 0, n.v, true, n.data); continue; }
+    if (n.v >= VOICES || !slot[n.v].active || slot[n.v].gen != n.gen) continue;   // an old start of that voice
+    if (n.kind == N_ENDED) freeSlot(n.v, TELL_FINISHED, false);
+  }
+  if (any) settle();
 }
 
 // Pause, resume, stop and loop: every voice playing the track
@@ -256,7 +398,17 @@ void trackControl(uint8_t code, uint16_t track) {
   }
 }
 
-void stopAll() { for (int v = 0; v < VOICES; v++) freeSlot(v); }
+// 0x65: every voice of a class, at once or faded out; a callout stop empties the queue too
+void stopClass(uint8_t cls, uint16_t ms) {
+  if (cls >= NUM_CLASSES) return;
+  if (cls == CLASS_CALLOUT) for (auto &c : calloutQueue) c.inUse = false;
+  for (int v = 0; v < VOICES; v++) {
+    Slot &s = slot[v];
+    if (!s.active || s.cls != cls) continue;
+    if (!ms || s.paused) freeSlot(v);
+    else postVoice(M_FADE, v, FADE_STOP | FADE_STEP_DOWN, GAIN_MIN_DB * 65536, ms);
+  }
+}
 
 void fromGamePacket(const uint8_t *pkt, int len) {
   const uint8_t *m = pkt + 3;                         // command, then its data
@@ -316,14 +468,38 @@ void fromGamePacket(const uint8_t *pkt, int len) {
         for (int v = 0; v < VOICES; v++) {
           if (!slot[v].active || slot[v].track != u16(1)) continue;
           bool stop = m[7] != 0;
-          if (u16(5) == 0 && stop) freeSlot(v);      // at once: stopped now
-          else postVoice(M_FADE, v, stop, dbQ16((int16_t)u16(3)), u16(5));
+          if (u16(5) == 0 && stop) freeSlot(v, TELL_REPORT);   // at once: stopped now
+          else postVoice(M_FADE, v, stop ? FADE_STOP : 0, dbQ16((int16_t)u16(3)), u16(5));
         }
       break;
+    case CMD_PLAY_EX:
+      if (len == 12) {
+        uint8_t flags = m[4];
+        flags &= ~PX_WAIT_FOR_BAR;                    // until loop points (phase 4): wait-for-bar plays now
+        playEx(u16(1), m[3], flags, (int16_t)u16(5), m[7]);
+      }
+      break;
+    case CMD_CLASS_GAIN:
+      if (len == 10 && m[1] < NUM_CLASSES) {
+        Msg mm = {};
+        mm.op = M_CLASS_GAIN; mm.cls = m[1]; mm.gainQ16 = dbQ16((int16_t)u16(2)); mm.ms = u16(4);
+        post(mm);
+      }
+      break;
+    case CMD_DUCK_RULE:
+      if (len == 12 && m[1] < NUM_CLASSES && m[2] < NUM_CLASSES) {
+        Msg mm = {};
+        mm.op = M_DUCK_RULE; mm.cls = m[1]; mm.flag = m[2]; mm.gainQ16 = (int8_t)m[3]; mm.ms = u16(4); mm.ms2 = u16(6);
+        post(mm);
+      }
+      break;
+    case CMD_STOP_CLASS: if (len == 8) stopClass(m[1], u16(2)); break;
+    case CMD_SET_EVENTS_FLAGS: if (len == 7 && m[2] < NUM_CLASSES) eventMask[m[2]] = m[1]; break;
     case CMD_SAMPLERATE_OFFSET:                       // not used (as RPU-SP)
     case CMD_SET_TRIGGER_BANK:
     default: break;
   }
+  settle();
 }
 
 // ---------------------------------------------------------------- core 1: the player
@@ -343,10 +519,16 @@ struct Voice {
   int16_t buf[BUF_FRAMES * 2];
   uint16_t head, count;
   int32_t gainQ16, targetQ16, fadeStepQ16;   // the voice's own level in dB (Q16), and its fade per ms
+  bool stepDown;                         // the fade steps by at least -1 (RPU-SP's stop-class and crossfade)
   int32_t curQ14;                        // the level it's at: eased to the new level across a block, so no clicks
 };
 Voice voice[VOICES];
 int32_t masterQ16 = 0;                   // 0x05
+// classes (RPU-SP's ClassState and DuckRule): a gain each, with its fade, and how far each is ducked now
+struct ClassState { int32_t gainQ16, targetQ16, stepQ16, duckQ16; bool ducked; };
+struct DuckRule { bool on; int8_t db; uint16_t attackMs, releaseMs; };
+ClassState classes[NUM_CLASSES];
+DuckRule duckRules[NUM_CLASSES][NUM_CLASSES];    // [ducked][ducking]
 I2S i2s(OUTPUT);
 SdFs sd;
 FsFile root;
@@ -405,8 +587,9 @@ int32_t clampQ16(int32_t q) {
 }
 // the level a voice should be at now
 int32_t voiceQ14(const Voice &vc) {
-  if (vc.cls == CLASS_NONE) return q16ToQ14(vc.gainQ16);   // the app's preview: its own level only
-  return q16ToQ14(vc.gainQ16 + masterQ16);
+  if (vc.cls >= NUM_CLASSES) return q16ToQ14(vc.gainQ16);   // the app's preview: its own level only
+  const ClassState &c = classes[vc.cls];
+  return q16ToQ14(vc.gainQ16 + c.gainQ16 - c.duckQ16 + masterQ16);   // as RPU-SP's mixer
 }
 
 // PinNode game slots (owner, 2026-11-20): a game launched from slot N plays its sounds from the card's folder
@@ -612,27 +795,52 @@ void startVoice(const Msg &m) {
   if (!ok) { st.badFile++; vc.f.close(); if (preview) previewFailed = true; note(N_ENDED, v, m.gen); return; }
   if (preview) previewOpened = true;
   st.plays++;
-  vc.active = true; vc.paused = m.flag; vc.loop = false; vc.eof = false; vc.stopAfterFade = false;
+  vc.active = true; vc.paused = m.flag & 1; vc.loop = m.flag & 2; vc.eof = false; vc.stopAfterFade = false;
+  vc.stepDown = false;
   vc.track = m.track;
-  vc.cls = preview ? CLASS_NONE : CLASS_SFX;
+  vc.cls = m.cls;
   vc.frac = 0; vc.head = 0; vc.count = 0;
   vc.gainQ16 = vc.targetQ16 = clampQ16(m.gainQ16);
   vc.fadeStepQ16 = 0;
+  if (m.ms) {                            // crossfading in: from silence up to its level
+    vc.gainQ16 = GAIN_MIN_DB * 65536;
+    vc.fadeStepQ16 = (vc.targetQ16 - vc.gainQ16) / (int32_t)m.ms;
+    if (!vc.fadeStepQ16 && vc.targetQ16 != vc.gainQ16) vc.fadeStepQ16 = 1;
+  }
   vc.curQ14 = 0;                         // eases in over the first block
   refill(vc);
 }
 
 // a fade (RPU-SP's WAVFile_FadeTrack): to the target in Q16 dB over ms; at once when ms is 0
-void fadeVoice(Voice &vc, int32_t targetQ16, uint16_t ms, bool stop) {
+void fadeVoice(Voice &vc, int32_t targetQ16, uint16_t ms, uint8_t flags) {
   if (!ms) { vc.gainQ16 = vc.targetQ16 = targetQ16; vc.fadeStepQ16 = 0; return; }
   vc.targetQ16 = targetQ16;
   vc.fadeStepQ16 = (targetQ16 - vc.gainQ16) / (int32_t)ms;
-  if (!vc.fadeStepQ16 && targetQ16 != vc.gainQ16) vc.fadeStepQ16 = targetQ16 > vc.gainQ16 ? 1 : -1;
-  vc.stopAfterFade = stop;
+  if (!vc.fadeStepQ16 && (targetQ16 != vc.gainQ16 || (flags & FADE_STEP_DOWN)))
+    vc.fadeStepQ16 = targetQ16 > vc.gainQ16 ? 1 : -1;
+  vc.stopAfterFade = flags & FADE_STOP;
+}
+
+// a class's sounds: playing, not paused
+bool classSounding(int c) {
+  for (auto &vc : voice) if (vc.active && !vc.paused && vc.cls == c) return true;
+  return false;
 }
 
 void command(const Msg &m) {
   if (m.op == M_MASTER) { masterQ16 = m.gainQ16; return; }
+  if (m.op == M_CLASS_GAIN) {            // RPU-SP's WAVFile_SetClassGain
+    ClassState &c = classes[m.cls];
+    if (!m.ms) { c.gainQ16 = c.targetQ16 = m.gainQ16; c.stepQ16 = 0; return; }
+    c.targetQ16 = m.gainQ16;
+    c.stepQ16 = (m.gainQ16 - c.gainQ16) / (int32_t)m.ms;
+    if (!c.stepQ16 && m.gainQ16 != c.gainQ16) c.stepQ16 = m.gainQ16 > c.gainQ16 ? 1 : -1;
+    return;
+  }
+  if (m.op == M_DUCK_RULE) {             // depth 0 turns the rule off
+    duckRules[m.cls][m.flag] = {m.gainQ16 != 0, (int8_t)m.gainQ16, m.ms, m.ms2};
+    return;
+  }
   if (m.op == M_PIP) {
     pipAmp = (int32_t)(24000L * q16ToQ14(m.gainQ16) >> 14); pipLeft = PIP_FRAMES; pipPhase = 0;
     return;
@@ -650,12 +858,12 @@ void command(const Msg &m) {
     case M_PAUSE: vc.paused = true; break;
     case M_RESUME: vc.paused = false; break;
     case M_LOOP: vc.loop = m.flag; if (vc.loop) vc.eof = false; break;
-    case M_VOLUME: fadeVoice(vc, m.gainQ16, 0, false); break;
+    case M_VOLUME: fadeVoice(vc, m.gainQ16, 0, 0); break;
     case M_FADE: fadeVoice(vc, m.gainQ16, m.ms, m.flag); break;
   }
 }
 
-// Fades move on by whole milliseconds, as in RPU-SP (WAVFile_UpdateFades)
+// Fades and ducking move on by whole milliseconds, as in RPU-SP (WAVFile_UpdateFades)
 void updateFades(uint32_t ms) {
   for (int v = 0; v < VOICES; v++) {
     Voice &vc = voice[v];
@@ -665,6 +873,52 @@ void updateFades(uint32_t ms) {
       vc.gainQ16 = vc.targetQ16;
       vc.fadeStepQ16 = 0;
       if (vc.stopAfterFade) stopVoice(v);
+    }
+  }
+  for (auto &c : classes) {
+    if (!c.stepQ16) continue;
+    c.gainQ16 += c.stepQ16 * (int32_t)ms;
+    if ((c.stepQ16 > 0 && c.gainQ16 >= c.targetQ16) || (c.stepQ16 < 0 && c.gainQ16 <= c.targetQ16)) {
+      c.gainQ16 = c.targetQ16;
+      c.stepQ16 = 0;
+    }
+  }
+  // ducking: the deepest rule whose ducking class sounds, at its attack; released at the slowest release
+  bool sounding[NUM_CLASSES];
+  for (int c = 0; c < NUM_CLASSES; c++) sounding[c] = classSounding(c);
+  for (int ducked = 0; ducked < NUM_CLASSES; ducked++) {
+    int32_t target = 0, releaseDepth = 0;
+    uint16_t attack = 0, release = 0;
+    bool duck = false;
+    for (int ducking = 0; ducking < NUM_CLASSES; ducking++) {
+      const DuckRule &r = duckRules[ducked][ducking];
+      if (r.on && sounding[ducking]) {
+        int32_t depth = (int32_t)r.db * 65536;
+        if (!duck || depth > target) { target = depth; attack = r.attackMs; }
+        duck = true;
+      } else if (r.on && r.releaseMs > release) {
+        release = r.releaseMs;
+        releaseDepth = (int32_t)r.db * 65536;
+      }
+    }
+    ClassState &c = classes[ducked];
+    if (duck != c.ducked) { c.ducked = duck; note(N_DUCK, ducked, 0, duck); }
+    if (c.duckQ16 == target) continue;
+    if (target > c.duckQ16) {
+      if (!attack) c.duckQ16 = target;
+      else {
+        int32_t step = (target / (int32_t)attack) * (int32_t)ms;
+        if (!step) step = 1;
+        c.duckQ16 += step;
+        if (c.duckQ16 > target) c.duckQ16 = target;
+      }
+    } else if (!release || !releaseDepth) {
+      c.duckQ16 = target;
+    } else {
+      int32_t step = (releaseDepth / (int32_t)release) * (int32_t)ms;
+      if (!step) step = 1;
+      c.duckQ16 -= step;
+      if (c.duckQ16 < target) c.duckQ16 = target;
     }
   }
 }
