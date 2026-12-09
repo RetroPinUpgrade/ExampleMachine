@@ -34,10 +34,14 @@
 // Hardware Rev 101 - first RPU CPU interposer release board
 // Hardware Rev 102 - second RPU (with display and WIFI socket)
 // Hardware Rev 200 - RPU on System Alpha
+// Hardware Rev 400 - PinNode 400-J5 (RP2350B) on J5 of a Bally/Stern MPU
+// Hardware Rev 401 - PinNode 400-IC in the CPU socket of a Williams System 4/6
+// Hardware Rev 402 - PinNode 400-IC in the CPU socket of a Bally 6803 MPU (with RPU_MPU_ARCHITECTURE 5)
 #define RPU_OS_HARDWARE_REV   4
 
 // Available Architectures (0-9 is for B/S Boards, 10-19 is for W)
 //  RPU_MPU_ARCHITECTURE 1 = -17, -35, 100, 200, or compatible
+//  RPU_MPU_ARCHITECTURE 5 = Bally 6803 with 2x14 alphanumeric displays (PinNode Rev 402)
 //  RPU_MPU_ARCHITECTURE 11 = Sys 4, 6
 //  RPU_MPU_ARCHITECTURE 13 = Sys 7
 //  RPU_MPU_ARCHITECTURE 15 = Sys 11
@@ -76,6 +80,9 @@
 //#define RPU_SIMPLIFY_DISPLAY_FOR_7VOLUTION
 //#define RPU_OS_USE_ACCESSORY_LAMP_BOARD 
 #define RPU_INCLUDE_BOARD_DIAGNOSTICS
+#if (RPU_OS_HARDWARE_REV>=400)
+#undef RPU_INCLUDE_BOARD_DIAGNOSTICS   // they drive the Mega's ports; the PinNode 400 (RP2350) has none
+#endif
 
 // For Bally/Stern MPUs, using multiplexed lines
 // allows for sending 7 digits without updating 
@@ -145,6 +152,10 @@
 #define RPU_NUM_LAMP_BANKS 8
 #define RPU_MAX_LAMPS      60
 #endif 
+
+#elif (RPU_MPU_ARCHITECTURE==5)
+#define RPU400_PART 0      // Bally 6803 (Rev 402): RPU400.h
+#include "RPU400.h"
 
 #elif (RPU_MPU_ARCHITECTURE > 9) 
 /*******************************************************

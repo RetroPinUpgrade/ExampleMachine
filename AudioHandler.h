@@ -98,6 +98,8 @@ struct SoundEffectEntry {
 
 #if (RPU_OS_HARDWARE_REV<=3)
 #define WTSerial Serial
+#elif (RPU_OS_HARDWARE_REV>=400)
+#include "RPU400Audio.h"   // the PinNode 400's own WAV player: WTSerial
 #else
 #define WTSerial Serial1 
 #endif
