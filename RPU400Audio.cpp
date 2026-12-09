@@ -48,7 +48,7 @@ enum {
   CMD_MAIN_VOLUME = 0x05, CMD_GET_STATUS = 0x07, CMD_TRACK_VOLUME = 0x08, CMD_AMP_POWER = 0x09,
   CMD_TRACK_FADE = 0x0A, CMD_RESUME_ALL_SYNC = 0x0B, CMD_SAMPLERATE_OFFSET = 0x0C, CMD_TRACK_CONTROL_EX = 0x0D,
   CMD_SET_REPORTING = 0x0E, CMD_SET_TRIGGER_BANK = 0x0F,
-  CMD_PLAY_EX = 0x60, CMD_CLASS_GAIN = 0x61, CMD_DUCK_RULE = 0x62, CMD_GET_SOUNDTRACK_FOLDERS = 0x64,
+  CMD_PLAY_EX = 0x60, CMD_CLASS_GAIN = 0x61, CMD_DUCK_RULE = 0x62, CMD_LOOP_POINTS = 0x63, CMD_GET_SOUNDTRACK_FOLDERS = 0x64,
   CMD_STOP_CLASS = 0x65, CMD_SET_EVENTS_FLAGS = 0x66, CMD_SET_SOUNDTRACK_FOLDER = 0x67, CMD_GET_NUM_LOOPS = 0x68,
   CMD_GET_LOOP_POINTS = 0x69,
 };
@@ -64,6 +64,11 @@ const uint8_t WT_PRIORITY = 128;
 enum { PX_LOOP = 0x01, PX_LOCK = 0x02, PX_SOLO_IN_CLASS = 0x04, PX_WAIT_FOR_BAR = 0x08, PX_CROSSFADE = 0x10,
        PX_REPLACE_EARLIER = 0x20, PX_PAUSE = 0x40 };
 const uint16_t CROSSFADE_MS = 500;       // RPU-SP's crossfade, out and in
+// Loop Points flags (0x63)
+enum { LP_START_PLAYBACK = 0x01, LP_START_AT_TOP = 0x02, LP_PLAY_THROUGH_END = 0x04, LP_ALERT_EACH_LOOP = 0x08,
+       LP_USE_TUID = 0x10, LP_UPDATE_COUNT_ONLY = 0x20, LP_UPDATE_NEXT_ONLY = 0x40, LP_NEXT_IS_TUID = 0x80 };
+const uint8_t LOOP_FOREVER = 0xFF;
+const uint32_t NO_POINT = 0xFFFFFFFF;
 // Events (0x8A) and their bits in 0x66's mask
 enum { EVT_TRACK_FINISHED = 1, EVT_LOOPING, EVT_MUSIC_CHANGED, EVT_DUCKING_CHANGE, EVT_STARTED, EVT_STAGED_PAUSED };
 const uint8_t EVT_MASK[7] = {0, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20};
@@ -96,21 +101,30 @@ struct Framer {
 // ---------------------------------------------------------------- between the cores
 // Core 0 (the game's side) decides everything a game can ask about: which voice, its class, priority and
 // TUID, what's queued. Core 1 (the player) is told what to play on which voice, and says when a voice ends.
-enum { M_START = 1, M_STOP, M_PAUSE, M_RESUME, M_LOOP, M_VOLUME, M_FADE, M_MASTER, M_PIP, M_CLASS_GAIN, M_DUCK_RULE };
+enum { M_START = 1, M_STOP, M_PAUSE, M_RESUME, M_LOOP, M_VOLUME, M_FADE, M_MASTER, M_PIP, M_CLASS_GAIN, M_DUCK_RULE,
+       M_LOOP_POINTS };
+// M_START's flag bits
+enum { START_PAUSED = 1, START_LOOP = 2, START_WAIT_FOR_BAR = 4 };
+// 0x63's numbers, for M_LOOP_POINTS (A and B in 1/44100 s; the margins and fades in ms)
+struct LoopSet { uint8_t flags, loops, lpp; uint16_t fadeInMs, fadeOutMs, marginMs; uint32_t a, b, next; };
 // M_FADE's flag bits
 enum { FADE_STOP = 1, FADE_STEP_DOWN = 2 };   // stop at the end; a step of at least -1 (stop-class and crossfade)
 struct Msg {
   uint8_t op, v, gen;                    // the voice, and core 0's number for this start of it
-  uint8_t flag;                          // M_START: paused; M_LOOP: on; M_FADE: FADE_ bits; M_DUCK_RULE: ducking class
+  uint8_t flag;                          // M_START: START_ bits; M_LOOP: on; M_FADE: FADE_ bits; M_DUCK_RULE: ducking class
   uint8_t cls;                           // M_START, M_CLASS_GAIN; M_DUCK_RULE: the ducked class
   uint16_t track;
   uint16_t ms;                           // M_FADE, M_CLASS_GAIN; M_START: fade in from silence; M_DUCK_RULE: attack
   uint16_t ms2;                          // M_DUCK_RULE: release
   int32_t gainQ16;                       // dB in Q16: M_START, M_VOLUME, M_FADE (target), M_MASTER, M_PIP, M_CLASS_GAIN;
                                          // M_DUCK_RULE: whole dB
+  uint32_t tuid;                         // M_START
+  LoopSet loop;                          // M_LOOP_POINTS
   char path[48];                         // M_START: a file by its path (the app's preview), else ""
 };
-enum { N_ENDED = 1, N_DUCK };            // a voice ended; a class's ducking changed (v = the class, data = on)
+// a voice ended; a class's ducking changed (v = the class, data = on); a voice's loop alert (data = loops left);
+// a paused voice started at the music's bar or as the next track
+enum { N_ENDED = 1, N_DUCK, N_LOOPING, N_STARTED };
 struct Note { uint8_t kind, v, gen, data; };
 
 queue_t toPlayer;                        // core 0 -> 1: Msg
@@ -165,6 +179,7 @@ volatile bool silenced = false;          // the node is about to halt the RP (an
 // all live here, following RPU-SP's WAVFilePlayer.c; core 1 only plays.
 struct Slot {
   bool active, locked, paused;
+  bool waitBar;                          // staged for the music's next bar
   bool reportedOn;                       // the game has had its 0x84 "playing"
   bool justFreed;                        // stopped by this packet: RPU-SP's STOPPING, not free until the packet is done
   uint16_t track;
@@ -259,7 +274,7 @@ int32_t dbQ16(int db) {
 
 // sounding: on a voice and not held (paused or staged)
 bool classPlaying(uint8_t cls) {
-  for (auto &s : slot) if (s.active && s.cls == cls && !s.paused) return true;
+  for (auto &s : slot) if (s.active && s.cls == cls && !s.paused && !s.waitBar) return true;
   return false;
 }
 
@@ -267,14 +282,16 @@ bool classPlaying(uint8_t cls) {
 void startOn(int v, uint16_t track, uint8_t cls, uint8_t prio, uint8_t flags, int gainDb, const char *path,
              uint16_t fadeInMs = 0) {
   Slot &s = slot[v];
-  bool paused = flags & PX_PAUSE;
+  bool paused = flags & (PX_PAUSE | PX_WAIT_FOR_BAR);
   s.active = true; s.locked = flags & PX_LOCK; s.paused = paused; s.reportedOn = false; s.justFreed = false;
+  s.waitBar = flags & PX_WAIT_FOR_BAR;
   s.track = track; s.cls = cls; s.prio = prio; s.gen++; s.order = slotOrder++;
   s.tuid = newTuid();
   Msg m = {};
-  m.op = M_START; m.v = v; m.gen = s.gen; m.flag = paused; m.cls = cls; m.track = track; m.gainQ16 = dbQ16(gainDb);
-  m.ms = fadeInMs;
-  if (flags & PX_LOOP) m.flag |= 2;
+  m.op = M_START; m.v = v; m.gen = s.gen; m.cls = cls; m.track = track; m.gainQ16 = dbQ16(gainDb);
+  m.ms = fadeInMs; m.tuid = s.tuid;
+  m.flag = (flags & PX_PAUSE ? START_PAUSED : 0) | (flags & PX_LOOP ? START_LOOP : 0) |
+           (flags & PX_WAIT_FOR_BAR ? START_WAIT_FOR_BAR : 0);
   if (path) strlcpy(m.path, path, sizeof m.path);
   post(m);
   if (paused) { slotEvent(EVT_STAGED_PAUSED, v); return; }
@@ -389,6 +406,16 @@ void settle() {
   if (calloutEnded) popNextCallout();
 }
 
+// a paused or staged voice plays now: core 1 started it (the bar, a next track), or 0x63 did
+void slotStarted(int v) {
+  Slot &s = slot[v];
+  if (!s.paused && !s.waitBar) return;
+  s.paused = s.waitBar = false;
+  report(v, true);
+  slotEvent(EVT_STARTED, v);
+  if (s.cls == CLASS_MUSIC) slotEvent(EVT_MUSIC_CHANGED, v);
+}
+
 void takeNotes() {
   Note n;
   bool any = false;
@@ -396,7 +423,10 @@ void takeNotes() {
     any = true;
     if (n.kind == N_DUCK) { event(EVT_DUCKING_CHANGE, 0, 0, n.v, true, n.data); continue; }
     if (n.v >= VOICES || !slot[n.v].active || slot[n.v].gen != n.gen) continue;   // an old start of that voice
+    Slot &s = slot[n.v];
     if (n.kind == N_ENDED) freeSlot(n.v, TELL_FINISHED, false);
+    else if (n.kind == N_LOOPING) event(EVT_LOOPING, s.track, s.tuid, s.cls, true, n.data);
+    else if (n.kind == N_STARTED) slotStarted(n.v);
   }
   if (any) settle();
 }
@@ -411,7 +441,7 @@ void trackControl(uint8_t code, uint16_t track) {
       case TRK_RESUME:
         s.paused = false;
         postVoice(M_RESUME, v);
-        if (!s.reportedOn) report(v, true);         // a loaded track starts now
+        if (!s.reportedOn && !s.waitBar) report(v, true);   // a loaded track starts now
         break;
       case TRK_STOP: freeSlot(v); break;
       case TRK_LOOP_ON: postVoice(M_LOOP, v, 1); break;
@@ -455,6 +485,21 @@ void setSoundtrack(uint8_t action, uint8_t folder) {
   else if (folderJob.kind == 2) {
     int v = voiceFor(CLASS_SFX, EXAMPLE_PRIORITY);
     if (v >= 0) startOn(v, 0, CLASS_SFX, EXAMPLE_PRIORITY, 0, 0, folderJob.path);
+  }
+}
+
+// 0x63 Loop Points: to every voice of the track, or the one with the TUID (RPU-SP's WAVFile_SetLoopPoints)
+void loopPoints(const LoopSet &ls, uint32_t target) {
+  bool byTuid = ls.flags & LP_USE_TUID;
+  for (int v = 0; v < VOICES; v++) {
+    Slot &s = slot[v];
+    if (!s.active || (byTuid ? s.tuid != target : s.track != (uint16_t)target)) continue;
+    Msg m = {};
+    m.op = M_LOOP_POINTS; m.v = v; m.gen = s.gen; m.loop = ls;
+    post(m);
+    if (!(ls.flags & (LP_UPDATE_COUNT_ONLY | LP_UPDATE_NEXT_ONLY)) && s.paused && (ls.flags & LP_START_PLAYBACK))
+      slotStarted(v);
+    if (byTuid) break;
   }
 }
 
@@ -521,7 +566,7 @@ void fromGamePacket(const uint8_t *pkt, int len) {
     case CMD_STOP_ALL: stopAll(); break;
     case CMD_RESUME_ALL_SYNC:                         // the WAV Trigger's: every paused voice plays (RPU-SP ignores it)
       for (int v = 0; v < VOICES; v++)
-        if (slot[v].active && slot[v].paused) {
+        if (slot[v].active && slot[v].paused && !slot[v].waitBar) {
           slot[v].paused = false;
           postVoice(M_RESUME, v);
           if (!slot[v].reportedOn) report(v, true);
@@ -543,9 +588,7 @@ void fromGamePacket(const uint8_t *pkt, int len) {
       break;
     case CMD_PLAY_EX:
       if (len == 12) {
-        uint8_t flags = m[4];
-        flags &= ~PX_WAIT_FOR_BAR;                    // until loop points (phase 4): wait-for-bar plays now
-        playEx(u16(1), m[3], flags, (int16_t)u16(5), m[7]);
+        playEx(u16(1), m[3], m[4], (int16_t)u16(5), m[7]);
       }
       break;
     case CMD_CLASS_GAIN:
@@ -563,6 +606,23 @@ void fromGamePacket(const uint8_t *pkt, int len) {
       }
       break;
     case CMD_STOP_CLASS: if (len == 8) stopClass(m[1], u16(2)); break;
+    case CMD_LOOP_POINTS: {                           // at least 26 bytes, 2 more for each 32-bit id (as RPU-SP)
+      if (len < 26) break;
+      LoopSet ls;
+      ls.flags = m[1];
+      bool nextTuid = ls.flags & LP_NEXT_IS_TUID, useTuid = ls.flags & LP_USE_TUID;
+      if (len < 26 + 2 * nextTuid + 2 * useTuid) break;
+      auto u32 = [&](int i) { return (uint32_t)u16(i) | (uint32_t)u16(i + 2) << 16; };
+      ls.loops = m[2]; ls.a = u32(3); ls.b = u32(7); ls.fadeInMs = u16(11); ls.fadeOutMs = u16(13); ls.lpp = m[15];
+      ls.marginMs = u16(16);
+      int i = 18;
+      ls.next = u16(i); i += 2;
+      if (nextTuid) { ls.next |= (uint32_t)u16(i) << 16; i += 2; }
+      uint32_t target = u16(i); i += 2;
+      if (useTuid) target |= (uint32_t)u16(i) << 16;
+      loopPoints(ls, target);
+      break;
+    }
     case CMD_GET_SOUNDTRACK_FOLDERS:
       if (len == 5) { uint8_t r[2] = {RSP_SOUNDTRACK, (uint8_t)(altCount + 1)}; reply(r, 2); }
       break;
@@ -580,14 +640,35 @@ void fromGamePacket(const uint8_t *pkt, int len) {
 // ---------------------------------------------------------------- core 1: the player
 // opened by its place in its folder (the root, or this slot's folder): no name search
 
+// Loops (RPU-SP's 0x63): the file is read ahead into the ring, so the read side and the mixer each keep the loop's
+// state, as in RPU-SP's FillVoiceHalf and MixBlock. The read side cuts the seam: at B it seeks back to A, so the
+// ring holds the frames in the order they're heard. The mixer follows the same rules on the frames it takes from the
+// ring, to know where it is (fades, the alert, the end and the music's bar). Positions are file frames.
+struct LoopState {
+  uint32_t a, b;                         // b: NO_POINT for the file's end
+  uint8_t loops;                         // loops left; LOOP_FOREVER
+  uint8_t lpp, phraseLeft;               // loops per phrase, and left in this phrase
+  bool playThrough;                      // after the last loop, on to the file's end
+};
 struct Voice {
-  bool active, paused, loop, eof, stopAfterFade;
+  bool active, paused, eof, stopAfterFade;
+  bool waitBar;                          // waits for the music's next bar
   uint8_t cls;
   uint16_t track;
   uint8_t gen;                           // core 0's number for this start
+  uint32_t tuid;
   FsFile f;
-  uint32_t dataStart, dataLen, dataLeft;
+  uint32_t dataStart, frames;            // the samples, and how many frames
   uint16_t channels;
+  uint32_t readPos, mixPos;              // the next frame read, and the frame at the ring's head
+  LoopState rd, mx;                      // the read side's and the mixer's
+  bool pendRd, pendMx;                   // a 0x63 waits for the end of the phrase (each side)
+  LoopState pend;
+  uint32_t pendFadeIn, pendFadeOut, pendMargin, pendNext;
+  bool pendAlertEach;
+  uint32_t fadeIn, fadeOut, margin;      // frames
+  bool alertEach, alertSent, loopFadeIn;
+  uint32_t next;                         // the track or TUID to start when this ends
   uint32_t step, frac;                   // source frames per output frame, Q16
   int16_t buf[BUF_FRAMES * 2];
   uint16_t head, count;
@@ -1015,13 +1096,14 @@ bool openWav(Voice &vc, const TrackFile *t, const char *path) {   // a track, or
       vc.f.seekSet(vc.f.curPosition() + len - 16 + (len & 1));
     } else if (!memcmp(c, "data", 4)) {
       vc.dataStart = vc.f.curPosition();
-      vc.dataLen = vc.dataLeft = len;
+      vc.frames = len;                                 // bytes, until the channels are known
       break;
     } else {
       vc.f.seekSet(vc.f.curPosition() + len + (len & 1));
     }
   }
   if (bits != 16 || vc.channels < 1 || vc.channels > 2 || !rate) return false;
+  vc.frames /= 2 * vc.channels;
 #ifdef RPU400_AUDIO_USE_FILE_RATE
   vc.step = (uint32_t)(((uint64_t)rate << 16) / OUT_RATE);
 #else
@@ -1030,31 +1112,67 @@ bool openWav(Voice &vc, const TrackFile *t, const char *path) {   // a track, or
   return true;
 }
 
-// Reads the next chunk of the file into the voice's ring, as stereo frames
+// where a side of the voice stops: B (or the file's end), or with the loops done and play-through, the file's end
+uint32_t loopEnd(const Voice &vc, const LoopState &ls) {
+  return ls.b != NO_POINT && ls.b > 0 && ls.b < vc.frames ? ls.b : vc.frames;
+}
+uint32_t stopAt(const Voice &vc, const LoopState &ls) {
+  return ls.loops > 0 || !ls.playThrough ? loopEnd(vc, ls) : vc.frames;
+}
+// at B: the next loop, and the loops per phrase (RPU-SP's)
+void nextLoop(Voice &vc, LoopState &ls) {
+  if (ls.loops != LOOP_FOREVER) ls.loops--;
+  if (ls.phraseLeft > 1) ls.phraseLeft--;
+  else ls.phraseLeft = ls.lpp;
+}
+void seekFrame(Voice &vc, uint32_t frame) {
+  vc.readPos = frame;
+  vc.f.seekSet(vc.dataStart + frame * 2 * vc.channels);
+}
+
+// Reads the next chunk of the file into the voice's ring, as stereo frames: across the loop's seam, so the ring
+// holds what's heard in order (RPU-SP's FillVoiceHalf)
 void refill(Voice &vc) {
   static int16_t raw[READ_FRAMES * 2];
   if (vc.eof || BUF_FRAMES - vc.count < READ_FRAMES) return;
-  if (!vc.dataLeft) {
-    if (!vc.loop) { vc.eof = true; return; }
-    vc.f.seekSet(vc.dataStart);
-    vc.dataLeft = vc.dataLen;
+  uint32_t room = READ_FRAMES;
+  for (int seams = 0; room && seams < 8; ) {         // a few seams a chunk: a very short loop can't hold us up
+    uint32_t stop = stopAt(vc, vc.rd);
+    if (vc.readPos >= stop) {
+      bool endOfPhrase = vc.rd.phraseLeft <= 1;
+      seams++;
+      if (vc.pendRd && endOfPhrase) {                 // a 0x63 for after this phrase
+        vc.pendRd = false;
+        vc.rd = vc.pend;
+        seekFrame(vc, vc.rd.a);
+      } else if (vc.rd.loops > 0) {
+        nextLoop(vc, vc.rd);
+        seekFrame(vc, vc.rd.a < vc.frames ? vc.rd.a : 0);
+      } else {
+        vc.eof = true;
+        return;
+      }
+      continue;
+    }
+    uint32_t n = stop - vc.readPos;
+    if (n > room) n = room;
+    uint32_t t0 = micros();
+    int got = vc.f.read((uint8_t *)raw, n * 2 * vc.channels);
+    t0 = micros() - t0;
+    if (t0 > st.maxReadUs) st.maxReadUs = t0;
+    if (got <= 0) { st.readErrs++; vc.eof = true; return; }
+    int frames = got / (2 * vc.channels);
+    uint16_t tail = (vc.head + vc.count) % BUF_FRAMES;
+    for (int i = 0; i < frames; i++) {
+      vc.buf[tail * 2] = raw[i * vc.channels];
+      vc.buf[tail * 2 + 1] = raw[i * vc.channels + vc.channels - 1];
+      tail = (tail + 1) % BUF_FRAMES;
+    }
+    vc.count += frames;
+    vc.readPos += frames;
+    room -= frames;
+    if ((uint32_t)frames < n) { vc.eof = true; return; }   // the file is shorter than its header says
   }
-  uint32_t want = READ_FRAMES * 2 * vc.channels;
-  if (want > vc.dataLeft) want = vc.dataLeft;
-  uint32_t t0 = micros();
-  int got = vc.f.read((uint8_t *)raw, want);
-  t0 = micros() - t0;
-  if (t0 > st.maxReadUs) st.maxReadUs = t0;
-  if (got <= 0) { st.readErrs++; vc.eof = true; return; }
-  vc.dataLeft -= got;
-  int frames = got / (2 * vc.channels);
-  uint16_t tail = (vc.head + vc.count) % BUF_FRAMES;
-  for (int i = 0; i < frames; i++) {
-    vc.buf[tail * 2] = raw[i * vc.channels];
-    vc.buf[tail * 2 + 1] = raw[i * vc.channels + vc.channels - 1];
-    tail = (tail + 1) % BUF_FRAMES;
-  }
-  vc.count += frames;
 }
 
 // On the voice core 0 chose. A start that fails still reports the voice ended, so core 0 frees it.
@@ -1075,8 +1193,18 @@ void startVoice(const Msg &m) {
   if (!ok) { st.badFile++; vc.f.close(); if (preview) previewFailed = true; note(N_ENDED, v, m.gen); return; }
   if (preview) previewOpened = true;
   st.plays++;
-  vc.active = true; vc.paused = m.flag & 1; vc.loop = m.flag & 2; vc.eof = false; vc.stopAfterFade = false;
+  vc.active = true; vc.eof = false; vc.stopAfterFade = false;
+  vc.waitBar = m.flag & START_WAIT_FOR_BAR;
+  vc.paused = (m.flag & START_PAUSED) || vc.waitBar;
   vc.stepDown = false;
+  vc.tuid = m.tuid;
+  vc.rd = {0, NO_POINT, (uint8_t)(m.flag & START_LOOP ? LOOP_FOREVER : 0), 1, 1, false};
+  vc.mx = vc.rd;
+  vc.readPos = vc.mixPos = 0;
+  vc.pendRd = vc.pendMx = false;
+  vc.fadeIn = vc.fadeOut = vc.margin = 0;
+  vc.alertEach = vc.alertSent = vc.loopFadeIn = false;
+  vc.next = 0;
   vc.track = m.track;
   vc.cls = m.cls;
   vc.frac = 0; vc.head = 0; vc.count = 0;
@@ -1103,8 +1231,133 @@ void fadeVoice(Voice &vc, int32_t targetQ16, uint16_t ms, uint8_t flags) {
 
 // a class's sounds: playing, not paused
 bool classSounding(int c) {
-  for (auto &vc : voice) if (vc.active && !vc.paused && vc.cls == c) return true;
+  for (auto &vc : voice) if (vc.active && !vc.paused && !vc.waitBar && vc.cls == c) return true;
   return false;
+}
+
+// 1/44100 s (RPU-SP's ticks) to the file's frames, and ms to the file's frames: the same when the file is played
+// at 44.1 kHz; with RPU400_AUDIO_USE_FILE_RATE, a file at another rate counts in output time
+uint32_t ticksToFrames(const Voice &vc, uint32_t t) {
+  return t == NO_POINT ? NO_POINT : (uint32_t)(((uint64_t)t * vc.step) >> 16);
+}
+uint32_t msToFrames(const Voice &vc, uint16_t ms) { return ticksToFrames(vc, (uint32_t)ms * OUT_RATE / 1000); }
+
+// A voice's next track (or TUID), started when it ends: the first paused voice with it (RPU-SP's TriggerNextTrack)
+void startNext(uint32_t next) {
+  if (!next) return;
+  bool byTuid = next >= TUID_BASE;
+  for (int i = 0; i < VOICES; i++) {
+    Voice &w = voice[i];
+    if (!w.active || !w.paused || (byTuid ? w.tuid != next : w.track != (uint16_t)next)) continue;
+    w.paused = w.waitBar = false;
+    note(N_STARTED, i, w.gen);
+    return;
+  }
+}
+// at its end: the voice stops and its next track starts
+void finishVoice(int v) {
+  uint32_t next = voice[v].next;
+  stopVoice(v);
+  startNext(next);
+}
+// The music's bar (a loop's end at the end of its phrase): music waiting for it replaces the music playing, and
+// everything waiting for it starts (RPU-SP's TriggerMusicBarWaiters)
+void barReached() {
+  bool musicWaits = false;
+  for (auto &w : voice) if (w.active && w.waitBar && w.cls == CLASS_MUSIC) musicWaits = true;
+  if (musicWaits)
+    for (int i = 0; i < VOICES; i++)
+      if (voice[i].active && voice[i].cls == CLASS_MUSIC && !voice[i].paused && !voice[i].waitBar) stopVoice(i);
+  for (int i = 0; i < VOICES; i++) {
+    Voice &w = voice[i];
+    if (!w.active || !w.waitBar) continue;
+    w.paused = w.waitBar = false;
+    note(N_STARTED, i, w.gen);
+  }
+}
+
+// The mixer took a frame from the ring: where it is now in the file, the alert, and the loop's end (RPU-SP's
+// MixBlock). False when the voice has stopped.
+bool mixStep(int v) {
+  Voice &vc = voice[v];
+  vc.mixPos++;
+  uint32_t end = loopEnd(vc, vc.mx);
+  if (vc.margin && !vc.alertSent && vc.mixPos >= (end > vc.margin ? end - vc.margin : 0)) {
+    if ((vc.alertEach && vc.mx.phraseLeft <= 1) || vc.mx.loops <= 1) note(N_LOOPING, v, vc.gen, vc.mx.loops);
+    vc.alertSent = true;
+  }
+  if (vc.mixPos < stopAt(vc, vc.mx)) return true;
+  bool endOfPhrase = vc.mx.phraseLeft <= 1;
+  if (vc.pendMx && endOfPhrase) {
+    vc.pendMx = false;
+    vc.mx = vc.pend;
+    vc.fadeIn = vc.pendFadeIn; vc.fadeOut = vc.pendFadeOut; vc.margin = vc.pendMargin; vc.next = vc.pendNext;
+    vc.alertEach = vc.pendAlertEach;
+    vc.alertSent = false;
+    vc.mixPos = vc.mx.a;
+    vc.loopFadeIn = true;
+    if (vc.cls == CLASS_MUSIC) barReached();
+  } else if (vc.mx.loops > 0) {
+    nextLoop(vc, vc.mx);
+    vc.mixPos = vc.mx.a < vc.frames ? vc.mx.a : 0;
+    vc.alertSent = false;
+    vc.loopFadeIn = true;
+    if (vc.cls == CLASS_MUSIC && endOfPhrase) barReached();
+  } else {
+    finishVoice(v);
+  }
+  return vc.active;
+}
+
+// the loop's fades: in from A, out to B (RPU-SP's envelope)
+int32_t loopEnvelope(const Voice &vc, int32_t g) {
+  if (vc.loopFadeIn && vc.fadeIn && vc.mixPos >= vc.mx.a && vc.mixPos - vc.mx.a < vc.fadeIn)
+    g = (int32_t)((int64_t)g * (vc.mixPos - vc.mx.a) / vc.fadeIn);
+  uint32_t end = loopEnd(vc, vc.mx);
+  if (vc.fadeOut && vc.mixPos < end && end - vc.mixPos < vc.fadeOut)
+    g = (int32_t)((int64_t)g * (end - vc.mixPos) / vc.fadeOut);
+  return g;
+}
+
+// 0x63 on one voice (RPU-SP's WAVFile_SetLoopPoints)
+void setLoop(Voice &vc, const LoopSet &ls) {
+  uint8_t lpp = ls.lpp ? ls.lpp : 1;
+  if (ls.flags & (LP_UPDATE_COUNT_ONLY | LP_UPDATE_NEXT_ONLY)) {
+    if (ls.flags & LP_UPDATE_COUNT_ONLY) { vc.mx.loops = vc.rd.loops = ls.loops; vc.eof = false; }
+    if (ls.flags & LP_UPDATE_NEXT_ONLY) vc.next = ls.next;
+    return;
+  }
+  uint32_t a = ticksToFrames(vc, ls.a);
+  LoopState n = {a < vc.frames ? a : 0, ticksToFrames(vc, ls.b), ls.loops, lpp, lpp,
+                 (ls.flags & LP_PLAY_THROUGH_END) != 0};
+  if (!vc.paused) {                                   // playing: from the end of this phrase
+    vc.pend = n;
+    vc.pendFadeIn = msToFrames(vc, ls.fadeInMs);
+    vc.pendFadeOut = msToFrames(vc, ls.fadeOutMs);
+    vc.pendMargin = msToFrames(vc, ls.marginMs);
+    vc.pendNext = ls.next;
+    vc.pendAlertEach = ls.flags & LP_ALERT_EACH_LOOP;
+    vc.pendRd = vc.pendMx = true;
+    vc.eof = false;                                   // the read side may have stopped at the end: it goes on
+    return;
+  }
+  vc.pendRd = vc.pendMx = false;                      // paused or staged: now
+  vc.rd = vc.mx = n;
+  vc.fadeIn = msToFrames(vc, ls.fadeInMs);
+  vc.fadeOut = msToFrames(vc, ls.fadeOutMs);
+  vc.margin = msToFrames(vc, ls.marginMs);
+  vc.next = ls.next;
+  vc.alertEach = ls.flags & LP_ALERT_EACH_LOOP;
+  vc.alertSent = vc.loopFadeIn = false;
+  vc.eof = false;
+  if (!(ls.flags & LP_START_AT_TOP) && n.a > 0) {     // from A: what's in the ring goes
+    vc.head = vc.count = 0;
+    vc.frac = 0;
+    seekFrame(vc, n.a);
+    vc.mixPos = n.a;
+    refill(vc);
+  }
+  if (ls.flags & LP_START_PLAYBACK) vc.paused = vc.waitBar = false;   // core 0 has told the game
 }
 
 void command(const Msg &m) {
@@ -1136,8 +1389,12 @@ void command(const Msg &m) {
   switch (m.op) {
     case M_STOP: stopVoice(m.v); break;
     case M_PAUSE: vc.paused = true; break;
-    case M_RESUME: vc.paused = false; break;
-    case M_LOOP: vc.loop = m.flag; if (vc.loop) vc.eof = false; break;
+    case M_RESUME: vc.paused = false; break;      // one waiting for the bar still waits (as RPU-SP)
+    case M_LOOP:                                      // the WAV Trigger's loop on/off: forever, or none
+      vc.mx.loops = vc.rd.loops = m.flag ? LOOP_FOREVER : 0;
+      if (m.flag) vc.eof = false;
+      break;
+    case M_LOOP_POINTS: setLoop(vc, m.loop); break;
     case M_VOLUME: fadeVoice(vc, m.gainQ16, 0, 0); break;
     case M_FADE: fadeVoice(vc, m.gainQ16, m.ms, m.flag); break;
   }
@@ -1439,24 +1696,31 @@ void mixBlock() {
   memset(tail, 0, sizeof tail);
   for (int v = 0; v < VOICES; v++) {
     Voice &vc = voice[v];
-    if (!vc.active || vc.paused) continue;
+    if (!vc.active || vc.paused || vc.waitBar) continue;
     int32_t target = voiceQ14(vc);
+    bool envelope = vc.fadeIn || vc.fadeOut;
     int32_t g0 = vc.curQ14, dg = target - vc.curQ14;
     vc.curQ14 = target;
     for (int i = 0; i < BLOCK; i++) {
       int32_t g = g0 + dg * i / BLOCK;
-      if (vc.count < 2) {
-        if (vc.eof) { stopVoice(v); break; }
+      if (vc.count < 2 && !(vc.count == 1 && vc.eof)) {   // the last frame is played on its own
+        if (vc.eof) { finishVoice(v); break; }        // a file shorter than it says
         st.underruns++;
         break;                                        // the card fell behind: this voice is silent briefly
       }
-      int a = vc.head * 2, b = ((vc.head + 1) % BUF_FRAMES) * 2;
+      if (envelope) g = loopEnvelope(vc, g);
+      int a = vc.head * 2, b = vc.count > 1 ? ((vc.head + 1) % BUF_FRAMES) * 2 : a;
       int32_t l = vc.buf[a] + (((vc.buf[b] - vc.buf[a]) * (int32_t)(vc.frac >> 1)) >> 15);
       int32_t r = vc.buf[a + 1] + (((vc.buf[b + 1] - vc.buf[a + 1]) * (int32_t)(vc.frac >> 1)) >> 15);
       acc[i * 2] += (l * g) >> 14;
       acc[i * 2 + 1] += (r * g) >> 14;
       vc.frac += vc.step;
-      while (vc.frac >= 65536 && vc.count) { vc.frac -= 65536; vc.head = (vc.head + 1) % BUF_FRAMES; vc.count--; }
+      bool on = true;
+      while (vc.frac >= 65536 && vc.count && on) {
+        vc.frac -= 65536; vc.head = (vc.head + 1) % BUF_FRAMES; vc.count--;
+        on = mixStep(v);
+      }
+      if (!on) break;
     }
   }
   msLeftover += BLOCK * 1000;
