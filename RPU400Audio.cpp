@@ -50,10 +50,10 @@ enum {
   CMD_SET_REPORTING = 0x0E, CMD_SET_TRIGGER_BANK = 0x0F,
   CMD_PLAY_EX = 0x60, CMD_CLASS_GAIN = 0x61, CMD_DUCK_RULE = 0x62, CMD_LOOP_POINTS = 0x63, CMD_GET_SOUNDTRACK_FOLDERS = 0x64,
   CMD_STOP_CLASS = 0x65, CMD_SET_EVENTS_FLAGS = 0x66, CMD_SET_SOUNDTRACK_FOLDER = 0x67, CMD_GET_NUM_LOOPS = 0x68,
-  CMD_GET_LOOP_POINTS = 0x69,
+  CMD_GET_LOOP_POINTS = 0x69, CMD_SYNTH_CONTROL = 0x70,
 };
 enum { RSP_VERSION_STRING = 0x81, RSP_SYSTEM_INFO = 0x82, RSP_STATUS = 0x83, RSP_TRACK_REPORT = 0x84, RSP_EVENT = 0x8A,
-       RSP_SOUNDTRACK = 0x8B, RSP_LOOP_REPORT = 0x8C };
+       RSP_SOUNDTRACK = 0x8B, RSP_LOOP_REPORT = 0x8C, RSP_SYNTH_RESPONSE = 0x8F };
 const uint8_t EXAMPLE_PRIORITY = 200;    // RPU-SP plays a soundtrack's example as an SFX at 200
 // Track Control codes (0x03 / 0x0D)
 enum { TRK_PLAY_SOLO, TRK_PLAY_POLY, TRK_PAUSE, TRK_RESUME, TRK_STOP, TRK_LOOP_ON, TRK_LOOP_OFF, TRK_LOAD };
@@ -530,7 +530,7 @@ void fromGamePacket(const uint8_t *pkt, int len) {
   switch (m[0]) {
     case CMD_GET_VERSION: {
       uint8_t r[21] = {RSP_VERSION_STRING};
-      memcpy(r + 1, "RPU 400 audio 1.0   ", 20);
+      memcpy(r + 1, "RPU-SP 400  v1.00   ", 20);   // RPU-SP's prefix, so games use its features; 20 as the WAV Trigger
       reply(r, 21);
       break;
     }
@@ -630,6 +630,12 @@ void fromGamePacket(const uint8_t *pkt, int len) {
     case CMD_GET_NUM_LOOPS: if (len == 7) loopReport(u16(1), false, 0); break;
     case CMD_GET_LOOP_POINTS: if (len == 8) loopReport(u16(1), true, m[3]); break;
     case CMD_SET_EVENTS_FLAGS: if (len == 7 && m[2] < NUM_CLASSES) eventMask[m[2]] = m[1]; break;
+    case CMD_SYNTH_CONTROL:                           // no synth: 0x80/0x81 asked are answered "not supported" (as RPU-SP)
+      if ((m[1] == 0x80 && len == 8) || (m[1] == 0x81 && len == 9)) {
+        uint8_t r[5] = {RSP_SYNTH_RESPONSE, m[1], m[2], m[3], 0};
+        reply(r, 5);
+      }
+      break;
     case CMD_SAMPLERATE_OFFSET:                       // not used (as RPU-SP)
     case CMD_SET_TRIGGER_BANK:
     default: break;

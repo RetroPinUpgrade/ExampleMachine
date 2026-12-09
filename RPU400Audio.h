@@ -3,10 +3,12 @@
 // SPDX-License-Identifier: MIT (the full text is in LICENSE-RPU400Audio.txt)
 #ifndef RPU400_AUDIO_H
 #define RPU400_AUDIO_H
-// RPU Rev 400's own sound, in place of a WAV Trigger. AudioHandler's wavTrigger class talks to this as it
-// would to the WAV Trigger's serial port (same packets, same replies); core 1 plays the tracks from the
-// micro-SD card (SPI1, GPIO40-43) through the PCM5100 DAC (I2S, GPIO44-46). The card is laid out as for
-// the WAV Trigger: 001_name.wav or 0001_name.wav in its root, 16-bit mono or stereo, any sample rate.
+// RPU Rev 400's own sound, in place of a WAV Trigger or an RPU Sound Player. AudioHandler's wavTrigger class
+// talks to this as it would to either on its serial port: the RPU-SP protocol (Dick Hamill's), which includes
+// the WAV Trigger's. Core 1 plays the tracks from the micro-SD card (SPI1, GPIO40-43) through the PCM5100 DAC
+// (I2S, GPIO44-46). The card is laid out as for the WAV Trigger: 001_name.wav or 0001_name.wav in its root
+// (or a game slot's folder), 16-bit mono or stereo, any sample rate; RPU-SP's AltSoundtrack folders and
+// soundtrack.ini as well.
 #include <Arduino.h>
 
 class RPU400Audio {
