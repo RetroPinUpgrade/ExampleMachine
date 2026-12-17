@@ -26,6 +26,11 @@
 #include "RPU_Config.h"
 #include "RPU.h"
 
+#if (RPU_OS_HARDWARE_REV>=400)
+#define RPU400_PART 1      // the PinNode 400 boards (RP2350): their parts of RPU.cpp are in RPU400.h
+#include "RPU400.h"
+#endif
+
 #define DEBUG_MESSAGES  0
 
 #ifndef RPU_OS_HARDWARE_REV
@@ -64,7 +69,9 @@ boolean UsesM6800Processor = false;
 
 #define RPU_NUM_SOLENOIDS               15
 
-#ifdef RPU_USE_EXTENDED_SWITCHES_ON_PB4
+#if (RPU_MPU_ARCHITECTURE==5)
+// Bally 6803 (Rev 402): the switch matrix is in RPU400.h
+#elif defined(RPU_USE_EXTENDED_SWITCHES_ON_PB4)
 #define NUM_SWITCH_BYTES                6
 #define NUM_SWITCH_BYTES_ON_U10_PORT_A  5
 #define MAX_NUM_SWITCHES                48
@@ -176,6 +183,9 @@ volatile byte SolenoidStackLast;
 volatile byte SolenoidStack[SOLENOID_STACK_SIZE];
 boolean SolenoidStackEnabled = true;
 volatile byte CurrentSolenoidByte = 0xFF;
+#ifndef RPU_WRITE_SOLENOID_BYTE    // Bally 6803: RPU400.h
+#define RPU_WRITE_SOLENOID_BYTE() RPU_DataWrite(ADDRESS_U11_B, CurrentSolenoidByte)
+#endif
 volatile byte RevertSolenoidBit = 0x00;
 volatile byte NumCyclesBeforeRevertingSolenoidByte = 0;
 
@@ -268,6 +278,9 @@ TimedSoundEntry TimedSoundStack[TIMED_SOUND_STACK_SIZE] = {0, 0, 0, 0};
 #define ADDRESS_SB300_SQUARE_WAVES  0xA0
 #define ADDRESS_SB300_ANALOG        0xC0
 
+#elif (RPU_OS_HARDWARE_REV==402)
+// The Bally 6803 board's PIA addresses: RPU400.h
+
 #elif (RPU_OS_HARDWARE_REV>=100)
 #if (RPU_MPU_ARCHITECTURE<10)
 #define ADDRESS_U10_A           0x88
@@ -344,6 +357,12 @@ TimedSoundEntry TimedSoundStack[TIMED_SOUND_STACK_SIZE] = {0, 0, 0, 0};
      RPU_OS_HARDWARE_REV 102 - MEGA2560 PRO board that plugs into processor socket (prototype)
                                adds support for OLED display, WIFI, autodetection of processor type
      RPU_OS_HARDWARE_REV 200 - MEGA2560 PRO embedded on System Alpha MPU
+     RPU_OS_HARDWARE_REV 400 - RP2350B (PinNode 400-J5) that plugs into J5 (only works on -17, -35, 100, and 200 MPUs)
+                               adds support for WAV sound from an SD card (RPU400Audio) and the PinNode network card
+     RPU_OS_HARDWARE_REV 401 - RP2350B (PinNode 400-IC) that plugs into the processor socket of Williams System 4/6
+                               (bus master, no CPU; never boots the original game)
+     RPU_OS_HARDWARE_REV 402 - RP2350B (PinNode 400-IC) in the processor socket of a Bally 6803 MPU
+                               (RPU_MPU_ARCHITECTURE 5; bus master, no CPU)
                                      
 *******************************************************/
 
@@ -1424,6 +1443,9 @@ byte RPU_DataReadSlow(int address) {
   return inputData;
 }
 
+#elif (RPU_OS_HARDWARE_REV>=400)
+#define RPU400_PART 2      // the PinNode 400 boards' bus
+#include "RPU400.h"
 
 #elif (RPU_OS_HARDWARE_REV==200)
 
@@ -1464,7 +1486,9 @@ byte RPU_DataReadSlow(int address) { return 0; }
 #endif
 
 
-#if (RPU_MPU_ARCHITECTURE<10)
+#if (RPU_MPU_ARCHITECTURE==5)
+// Bally 6803 (Rev 402): RPU400.h
+#elif (RPU_MPU_ARCHITECTURE<10)
 
 // RPU_MPU_ARCHITECTURE < 10
 void TestLightOn() {
@@ -1935,6 +1959,9 @@ boolean RPU_PushToTimedSolenoidStack(byte solenoidNumber, byte numPushes, unsign
 }
 
 void RPU_UpdateTimedSolenoidStack(unsigned long curTime) {
+#if (RPU_OS_HARDWARE_REV>=400)
+  RPU400_SaveEEPROM(curTime);
+#endif
   for (int count = 0; count < TIMED_SOLENOID_STACK_SIZE; count++) {
     if (TimedSolenoidStack[count].inUse && TimedSolenoidStack[count].pushTime < curTime) {
       RPU_PushToSolenoidStack(TimedSolenoidStack[count].solenoidNumber, TimedSolenoidStack[count].numPushes, TimedSolenoidStack[count].disableOverride);
@@ -1953,7 +1980,7 @@ void RPU_SetCoinLockout(boolean lockoutOff, byte solbit) {
   } else {
     CurrentSolenoidByte = CurrentSolenoidByte | solbit;
   }
-  RPU_DataWrite(ADDRESS_U11_B, CurrentSolenoidByte);
+  RPU_WRITE_SOLENOID_BYTE();
   interrupts();
 }
 
@@ -1966,7 +1993,7 @@ void RPU_SetDisableFlippers(boolean disableFlippers, byte solbit) {
     CurrentSolenoidByte = CurrentSolenoidByte & ~solbit;
   }
 
-  RPU_DataWrite(ADDRESS_U11_B, CurrentSolenoidByte);
+  RPU_WRITE_SOLENOID_BYTE();
   interrupts();
 }
 
@@ -1983,7 +2010,7 @@ void RPU_SetContinuousSolenoidBit(boolean bitOn, byte solbit) {
   } else {
     CurrentSolenoidByte = CurrentSolenoidByte & ~solbit;
   }
-  RPU_DataWrite(ADDRESS_U11_B, CurrentSolenoidByte);
+  RPU_WRITE_SOLENOID_BYTE();
   interrupts();
 }
 
@@ -2000,7 +2027,11 @@ boolean RPU_FireContinuousSolenoid(byte solBit, byte numCyclesToFire) {
 
 // RPU_MPU_ARCHITECTURE < 10
 byte RPU_ReadContinuousSolenoids() {
+#if (RPU_MPU_ARCHITECTURE==5)
+  return CurrentSolenoidByte;
+#else
   return RPU_DataRead(ADDRESS_U11_B);
+#endif
 }
 
 // RPU_MPU_ARCHITECTURE < 10
@@ -2118,6 +2149,9 @@ void RPU_SetSolenoidDefaultPulse(byte solenoidNumber, byte pulseTimeMS) {
 // RPU_MPU_ARCHITECTURE < 15
 byte RPU_SetDisplay(int displayNumber, unsigned long value, boolean blankByMagnitude, byte minDigits, boolean showCommasByMagnitude) {
   if (displayNumber < 0 || displayNumber > 4) return 0;
+#if (RPU_MPU_ARCHITECTURE==5)
+  if (displayNumber < 4) DisplayIsText6803[displayNumber] = false;
+#endif
 
 #if (RPU_OS_HARDWARE_REV==200)
 #if (RPU_MPU_ARCHITECTURE>=13)
@@ -3198,7 +3232,10 @@ boolean CheckForMPUClock() {
 }
 #endif
 
-#if (RPU_MPU_ARCHITECTURE<10)
+#if (RPU_MPU_ARCHITECTURE==5)
+#define RPU400_PART 3      // Bally 6803 (Rev 402)
+#include "RPU400.h"
+#elif (RPU_MPU_ARCHITECTURE<10)
 
 volatile int numberOfU10Interrupts = 0;
 volatile int numberOfU11Interrupts = 0;
@@ -3582,6 +3619,9 @@ void InterruptService3() {
 #ifdef RPU_SLOW_DOWN_LAMP_STROBE
         delayMicroseconds(2);
 #endif
+#if (RPU_OS_HARDWARE_REV==400)
+        delayMicroseconds(RPU_400_LAMP_GATE_US);   // hold the gate pulse (see RPU_400_LAMP_GATE_US)
+#endif
       } // end loop on nibble
     } // end loop on lamp bytes
 
@@ -3654,6 +3694,7 @@ void InterruptService3() {
 }
 
 // RPU_MPU_ARCHITECTURE < 10
+#if (RPU_OS_HARDWARE_REV!=400)   // Rev 400: RPU400.h
 void RPU_HookInterrupts() {
   // Hook up the interrupt
   /*
@@ -3682,6 +3723,7 @@ void RPU_HookInterrupts() {
 
   attachInterrupt(digitalPinToInterrupt(2), InterruptService3, LOW);
 }
+#endif
 
 
 // RPU_MPU_ARCHITECTURE < 10
@@ -3693,7 +3735,11 @@ boolean LookFor6800Activity() {
   // for one second, look for activity on the VMA line (A5)
   // If we see anything, then the MPU is active so we shouldn't run
   while ((millis() - startTime) < 1000) {
+#if (RPU_OS_HARDWARE_REV==400)
+    if (gpio_get(RPU_VMA_PIN)) sawHigh = true;
+#else
     if (PINC & 0x20) sawHigh = true;
+#endif
     else sawLow = true;
   }
   // If we saw both a high and low signal, then someone is toggling the
@@ -3784,6 +3830,11 @@ boolean CheckCreditResetSwitchArch1(byte creditResetSwitch) {
 // RPU_MPU_ARCHITECTURE < 10
 unsigned long RPU_InitializeMPUArch1(unsigned long initOptions, byte creditResetSwitch) {
   unsigned long retResult = RPU_RET_NO_ERRORS;
+#if (RPU_OS_HARDWARE_REV==400)
+  // The RP2350 keeps "EEPROM" in flash: a RAM copy, saved by RPU_Update. Open it unless someone
+  // already has (PinNode can start first): opening it again would drop changes not yet saved.
+  if (EEPROM.length() == 0) EEPROM.begin(4096);
+#endif
   // Wait for board to boot
   delayMicroseconds(50000);
   delayMicroseconds(50000);
@@ -3851,6 +3902,9 @@ unsigned long RPU_InitializeMPUArch1(unsigned long initOptions, byte creditReset
 
 
 #elif (RPU_OS_HARDWARE_REV==4) || (RPU_OS_HARDWARE_REV>=101)
+#if (RPU_OS_HARDWARE_REV==400)
+  RPU_InitBusPins();
+#endif
   // put the 680X buffers into tri-state
   pinMode(RPU_BUFFER_DISABLE, OUTPUT);
   digitalWrite(RPU_BUFFER_DISABLE, 1);
@@ -3882,11 +3936,17 @@ unsigned long RPU_InitializeMPUArch1(unsigned long initOptions, byte creditReset
   delay(1000);
   //  RPU_DataWrite(ADDRESS_SB100, 0x01);
   boolean switchStateClosed = false;
+#if (RPU_OS_HARDWARE_REV==400)
+  // The 400 has no selector switch: it's as if the switch were set to run RPU
+  switchStateClosed = true;
+  retResult |= RPU_RET_SELECTOR_SWITCH_ON;
+#else
   pinMode(RPU_SWITCH_PIN, INPUT);
   if (digitalRead(RPU_SWITCH_PIN)) {
     switchStateClosed = true;
     retResult |= RPU_RET_SELECTOR_SWITCH_ON;
   }
+#endif
 
   boolean creditResetButtonHit = false;
   if ( creditResetSwitch != 0xFF && (initOptions & (RPU_CMD_BOOT_ORIGINAL_IF_CREDIT_RESET | RPU_CMD_BOOT_ORIGINAL_IF_NOT_CREDIT_RESET))) {
@@ -3939,10 +3999,16 @@ unsigned long RPU_InitializeMPUArch1(unsigned long initOptions, byte creditReset
     RPU_SetAddressPinsDirection(RPU_PINS_INPUT);
 
     // Set /HALT high
+#if (RPU_OS_HARDWARE_REV==400)
+    // Release by letting go: the MPU's own pull-ups bring HALT and RESET high
+    pinMode(RPU_HALT_PIN, INPUT);
+    pinMode(RPU_RESET_PIN, INPUT);
+#else
     pinMode(RPU_HALT_PIN, OUTPUT);
     digitalWrite(RPU_HALT_PIN, 1);
     pinMode(RPU_RESET_PIN, OUTPUT);
     digitalWrite(RPU_RESET_PIN, 1);
+#endif
 
     OriginalCPURunning = true;
     retResult |= RPU_RET_ORIGINAL_CODE_REQUESTED;
@@ -4042,8 +4108,8 @@ byte BlankingBit[16] = {0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x02, 0x
 volatile byte UpDownPassCounter = 0;
 
 // INTERRUPT HANDLER
-// RPU_MPU_ARCHITECTURE >= 10 and RPU_OS_HARDWARE_REV < 200
-#if (RPU_OS_HARDWARE_REV<200)
+// RPU_MPU_ARCHITECTURE >= 10 and RPU_OS_HARDWARE_REV < 200 (and the 400-IC, which drives the PIAs itself)
+#if (RPU_OS_HARDWARE_REV<200) || (RPU_OS_HARDWARE_REV==401)
 ISR(TIMER1_COMPA_vect) {    //This is the interrupt request (running at 965.3 Hz)
 
   byte displayControlPortB = RPU_DataRead(PIA_DISPLAY_CONTROL_B);
@@ -4291,6 +4357,7 @@ ISR(TIMER1_COMPA_vect) {    //This is the interrupt request (running at 965.3 Hz
 
 // RPU_MPU_ARCHITECTURE >= 10
 // This is for Arch >= 10
+#if (RPU_OS_HARDWARE_REV!=401)   // Rev 401: RPU400.h
 void RPU_SetupInterrupt() {
   cli();
   //set timer1 interrupt at 1Hz
@@ -4308,6 +4375,7 @@ void RPU_SetupInterrupt() {
   TIMSK1 |= (1 << OCIE1A);
   sei();
 }
+#endif
 
 
 boolean RPU_DiagnosticModeRequested() {
@@ -4380,10 +4448,17 @@ unsigned long RPU_InitializeMPUArch10(unsigned long initOptions, byte creditRese
   pinMode(RPU_BA_PIN, OUTPUT);
   digitalWrite(RPU_BA_PIN, 0);
 
+#if (RPU_OS_HARDWARE_REV==401)
+  // The RP2350 keeps "EEPROM" in flash (see Rev 400), and the bus starts from the MPU's reset
+  if (EEPROM.length() == 0) EEPROM.begin(4096);
+  RPU_InitBusPins();
+  RPU_WaitForMPUReset();
+#endif
+
   // Determine if we can detect a
   // 6800 or 6802/8 and possibly override
   // value for UsesM6800Processor
-#if (RPU_OS_HARDWARE_REV==102)
+#if (RPU_OS_HARDWARE_REV==102) || (RPU_OS_HARDWARE_REV==401)
   if (CheckForMPUClock()) UsesM6800Processor = true;
   else UsesM6800Processor = false;
 #endif
@@ -4405,11 +4480,17 @@ unsigned long RPU_InitializeMPUArch10(unsigned long initOptions, byte creditRese
 
   delay(1000);
   boolean switchStateClosed = false;
+#if (RPU_OS_HARDWARE_REV==400) || (RPU_OS_HARDWARE_REV==401)
+  // The 400 has no selector switch: it's as if the switch were set to run RPU
+  switchStateClosed = true;
+  retResult |= RPU_RET_SELECTOR_SWITCH_ON;
+#else
   pinMode(RPU_SWITCH_PIN, INPUT);
   if (digitalRead(RPU_SWITCH_PIN)) {
     switchStateClosed = true;
     retResult |= RPU_RET_SELECTOR_SWITCH_ON;
   }
+#endif
 
   boolean creditResetButtonHit = false;
   if ( creditResetSwitch != 0xFF && (initOptions & (RPU_CMD_BOOT_ORIGINAL_IF_CREDIT_RESET | RPU_CMD_BOOT_ORIGINAL_IF_NOT_CREDIT_RESET))) {
@@ -4436,6 +4517,11 @@ unsigned long RPU_InitializeMPUArch10(unsigned long initOptions, byte creditRese
 */    
     bootToOriginal = true;
   }
+#if (RPU_OS_HARDWARE_REV==401)
+  // The 400-IC takes the CPU's place, so there's no original game to hand over to: the original needs
+  // the CPU back in the socket. Run RPU whatever was asked.
+  bootToOriginal = false;
+#endif
 
   if (bootToOriginal) {
     // If the switch is off, allow 6808 to boot
@@ -4471,10 +4557,16 @@ unsigned long RPU_InitializeMPUArch10(unsigned long initOptions, byte creditRese
     RPU_SetAddressPinsDirection(RPU_PINS_INPUT);
 
     // Set /HALT high
+#if (RPU_OS_HARDWARE_REV==400)
+    // Release by letting go: the MPU's own pull-ups bring HALT and RESET high
+    pinMode(RPU_HALT_PIN, INPUT);
+    pinMode(RPU_RESET_PIN, INPUT);
+#else
     pinMode(RPU_HALT_PIN, OUTPUT);
     digitalWrite(RPU_HALT_PIN, 1);
     pinMode(RPU_RESET_PIN, OUTPUT);
     digitalWrite(RPU_RESET_PIN, 1);
+#endif
 
     OriginalCPURunning = true;
     if (initOptions & RPU_CMD_INIT_AND_RETURN_EVEN_IF_ORIGINAL_CHOSEN) {
@@ -5230,6 +5322,8 @@ unsigned long RPU_InitializeMPU(unsigned long initOptions, byte creditResetSwitc
 
 #if (RPU_OS_HARDWARE_REV==200)
   retVal = RPU_InitializeMPUArch10ThroughLISY(initOptions, creditResetSwitch);
+#elif (RPU_MPU_ARCHITECTURE==5)
+  retVal = RPU_InitializeMPU6803(initOptions, creditResetSwitch);
 #elif (RPU_MPU_ARCHITECTURE<10)
   retVal = RPU_InitializeMPUArch1(initOptions, creditResetSwitch);
 #else

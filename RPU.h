@@ -127,7 +127,7 @@ void RPU_SetDisplayFlash(int displayNumber, unsigned long value, unsigned long c
 void RPU_SetDisplayFlashCredits(unsigned long curTime, int period=100);
 void RPU_CycleAllDisplays(unsigned long curTime, byte digitNum=0, byte digitValue=0xFF); // Self-test function
 byte RPU_GetDisplayBlank(int displayNumber);
-#if (RPU_MPU_ARCHITECTURE==15)
+#if (RPU_MPU_ARCHITECTURE==15) || (RPU_MPU_ARCHITECTURE==5)
 byte RPU_SetDisplayText(int displayNumber, char *text, boolean blankByLength=true);
 #endif
 #if defined(RPU_OS_ADJUSTABLE_DISPLAY_INTERRUPT)
@@ -177,6 +177,9 @@ void RPU_ApplyLampsOffOverlay();
 
 
 // Sound Functions
+#if (RPU_OS_HARDWARE_REV==402)
+void RPU_PlaySound6803(byte soundByte);   // Bally 6803: a command to the sound board on J5
+#endif
 #ifdef RPU_OS_USE_S_AND_T
 void RPU_PlaySoundSAndT(byte soundByte);
 #endif
