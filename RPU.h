@@ -21,8 +21,8 @@
 
 #ifndef RPU_OS_H
 
-#define RPU_OS_MAJOR_VERSION  5
-#define RPU_OS_MINOR_VERSION  16
+#define RPU_OS_MAJOR_VERSION  6
+#define RPU_OS_MINOR_VERSION  1
 
 struct PlayfieldAndCabinetSwitch {
   byte switchNum;
