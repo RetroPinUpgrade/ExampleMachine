@@ -105,6 +105,7 @@ OperatorMenus::OperatorMenus() {
   SolenoidStrengthLookupFunction = DefaultSolenoidStrengthLookup;
   SoundTestCallback = NULL;
   DisplayTestCallback = NULL;
+  ScoreEditActive = false;
 }
 
 
@@ -214,6 +215,7 @@ void OperatorMenus::SetParameterControls(   byte adjustmentType, byte numAdjustm
   CurrentAdjustmentByte = currentAdjustmentByte;
   CurrentAdjustmentUL = currentAdjustmentUL;
   ParameterID = 0;
+  ScoreEditActive = false;
 
   if (AdjustmentType==OPERATOR_MENU_ADJ_TYPE_LIST && CurrentAdjustmentByte!=NULL) {
     for (byte count=0; count<NumAdjustmentValues; count++) {
@@ -243,6 +245,7 @@ void OperatorMenus::EnterOperatorMenu() {
   CurrentAdjustmentUL = NULL;
   LastResetPress = 0;
   EjectBalls = false;
+  ScoreEditActive = false;
   LastMenuButtonSeenTime = millis();
 
   RPU_SetDisplayCredits(0, false);
@@ -350,6 +353,7 @@ boolean OperatorMenus::AdvanceTopMenu(boolean moveForward) {
   SubLevelChanged = false;
   ParameterChanged = false;
   SubLevel = OPERATOR_MENU_NOT_ACTIVE;
+  ScoreEditActive = false;
 
   NumSubLevels = 0;
   if (TopLevel==OPERATOR_MENU_SELF_TEST_MENU) NumSubLevels = 6;
@@ -379,6 +383,7 @@ void OperatorMenus::StartSubMenu(unsigned long currentTime) {
   CurrentAdjustmentByte = NULL;
   CurrentAdjustmentUL = NULL;
   SubLevelChanged = true;
+  ScoreEditActive = false;
 
   RPU_SetDisplayCredits(TopLevel);
   RPU_SetDisplayBallInPlay(SubLevel + 1);  
@@ -387,6 +392,7 @@ void OperatorMenus::StartSubMenu(unsigned long currentTime) {
 
 boolean OperatorMenus::AdvanceSubMenu(boolean moveForward, boolean loopMenu, unsigned long currentTime) {
   boolean menuLooped = false;
+  ScoreEditActive = false;
 
   if (moveForward) {
     SubLevel += 1;
@@ -421,14 +427,15 @@ boolean OperatorMenus::AdvanceSubMenu(boolean moveForward, boolean loopMenu, uns
 
 
 
+
 int OperatorMenus::UpdateMenu(unsigned long currentTime) {
 
   byte curSwitch;
   
-  if (RPU_ReadSingleSwitchState(EnterButton)) {
+  if (RPU_ReadSingleSwitchState(EnterButton) && !IsEditableScore()) {
     if (ResetHold==0) {
       ResetHold = currentTime;
-    } else if (ResetHold!=1 && currentTime > (ResetHold+1300)){
+    } else if (ResetHold!=1 && currentTime > (ResetHold+1300)) {
       // Handle held enter button
       HandleEnterButton(false, true);
       ResetHold = 1;
@@ -452,35 +459,47 @@ int OperatorMenus::UpdateMenu(unsigned long currentTime) {
 
   while ( (curSwitch = RPU_PullFirstFromSwitchStack()) != SWITCH_STACK_EMPTY ) {
     if (curSwitch!=SW_SELF_TEST_SWITCH) LastSwitchSeen = curSwitch;
+
     if (curSwitch==MenuButton && (MenuButtonDebounce==0 || (currentTime>(LastMenuButtonSeenTime+(unsigned long)MenuButtonDebounce)))) {
 
       LastMenuButtonSeenTime = currentTime;
       EjectBalls = false;
-      RPU_TurnOffAllLamps();
-      
-      // If this machine has at least a forward button to move through menus, then we'll always
-      // treat the menu button as intended to move through the top level. Otherwise, we'll only
-      // page through the top menus if we're not in a SubLevel
-      if (ForwardButton!=SWITCH_STACK_EMPTY || SubLevel==OPERATOR_MENU_NOT_ACTIVE) {
-        AdvanceTopMenu(RPU_GetUpDownSwitchState());
+
+      if (ScoreEditActive) {
+        if (ScoreEditDigits[ScoreEditDigit] == SCORE_DIGIT_BLANK || ScoreEditDigit >= (SCORE_EDIT_MAX_DIGITS - 1)) {
+          CommitScoreEdit(currentTime);
+        } else {
+          ScoreEditDigit += 1;
+          if (ScoreEditDigits[ScoreEditDigit] == SCORE_DIGIT_BLANK) {
+            ScoreEditDigits[ScoreEditDigit] = 0;
+          }
+        }
       } else {
-        // We don't have a forward button and we're in a sub level 
-        // so we're going to use this button to page through the sub levels
-        AdvanceSubMenu(RPU_GetUpDownSwitchState(), false, currentTime);
-        if (SubLevel==OPERATOR_MENU_NOT_ACTIVE) AdvanceTopMenu(RPU_GetUpDownSwitchState());
+        ScoreCommitFlashStart = 0;
+        RPU_TurnOffAllLamps();
+        
+        // If this machine has at least a forward button to move through menus, then we'll always
+        // treat the menu button as intended to move through the top level. Otherwise, we'll only
+        // page through the top menus if we're not in a SubLevel
+        if (ForwardButton!=SWITCH_STACK_EMPTY || SubLevel==OPERATOR_MENU_NOT_ACTIVE) {
+          AdvanceTopMenu(RPU_GetUpDownSwitchState());
+        } else {
+          // We don't have a forward button and we're in a sub level 
+          // so we're going to use this button to page through the sub levels
+          AdvanceSubMenu(RPU_GetUpDownSwitchState(), false, currentTime);
+          if (SubLevel==OPERATOR_MENU_NOT_ACTIVE) AdvanceTopMenu(RPU_GetUpDownSwitchState());
+        }
       }
-    } else if (curSwitch==EnterButton) {
+    } else if (curSwitch==EnterButton && (LastEnterButtonSeenTime==0 || currentTime>(LastEnterButtonSeenTime+ENTER_BUTTON_DEBOUNCE_MS))) {
+      LastEnterButtonSeenTime = currentTime;
       EjectBalls = false;
 
       boolean resetDoubleClick = false;
-  
-      if (curSwitch==EnterButton) {
-        ResetHold = currentTime;
-        if (currentTime<(LastResetPress+400)) {
-          resetDoubleClick = true;
-        }
-        LastResetPress = currentTime;
+      ResetHold = currentTime;
+      if (currentTime<(LastResetPress+400)) {
+        resetDoubleClick = true;
       }
+      LastResetPress = currentTime;
       
       if (TopLevel==OPERATOR_MENU_RETURN_TO_GAME) {
         ExitOperatorMenu();
@@ -495,32 +514,24 @@ int OperatorMenus::UpdateMenu(unsigned long currentTime) {
       }
     } else if (curSwitch==ForwardButton) {
       EjectBalls = false;
-      ParameterChanged = false;
-      if (TopLevel!=OPERATOR_MENU_RETURN_TO_GAME) {
-
-        if (NextSpeedyValueChange>1 && 
-            ( AdjustmentType==OPERATOR_MENU_ADJ_TYPE_SCORE || AdjustmentType==OPERATOR_MENU_ADJ_TYPE_SCORE_WITH_DEFAULT ||
-              AdjustmentType==OPERATOR_MENU_ADJ_TYPE_SCORE_NO_DEFAULT ) ) {
-          if (CurrentAdjustmentUL && *CurrentAdjustmentUL>50000) *CurrentAdjustmentUL -= 50000;
-          NextSpeedyValueChange = 1;
-          ShowParameterValue();
-        } else {                
+      if (ScoreEditActive) {
+        IncrementScoreEditDigit();
+      } else {
+        ScoreCommitFlashStart = 0;
+        ParameterChanged = false;
+        if (TopLevel!=OPERATOR_MENU_RETURN_TO_GAME) {
           if (SubLevel==OPERATOR_MENU_NOT_ACTIVE) StartSubMenu(currentTime);
           else AdvanceSubMenu(RPU_GetUpDownSwitchState(), true, currentTime);
         }
       }
     } else if (curSwitch==BackButton) {
       EjectBalls = false;
-      ParameterChanged = false;
-      if (TopLevel!=OPERATOR_MENU_RETURN_TO_GAME) {
-
-        if (NextSpeedyValueChange>1 && 
-            ( AdjustmentType==OPERATOR_MENU_ADJ_TYPE_SCORE || AdjustmentType==OPERATOR_MENU_ADJ_TYPE_SCORE_WITH_DEFAULT ||
-              AdjustmentType==OPERATOR_MENU_ADJ_TYPE_SCORE_NO_DEFAULT ) ) {
-          if (CurrentAdjustmentUL) *CurrentAdjustmentUL = 0;
-          NextSpeedyValueChange = 1;
-          ShowParameterValue();
-        } else {                
+      if (ScoreEditActive) {
+        DecrementScoreEditDigit();
+      } else {
+        ScoreCommitFlashStart = 0;
+        ParameterChanged = false;
+        if (TopLevel!=OPERATOR_MENU_RETURN_TO_GAME) {
           if (SubLevel==OPERATOR_MENU_NOT_ACTIVE) StartSubMenu(currentTime);
           else AdvanceSubMenu(RPU_GetUpDownSwitchState(), true, currentTime);
         }
@@ -547,6 +558,10 @@ int OperatorMenus::UpdateMenu(unsigned long currentTime) {
     } else {
       RPU_SetDisplayBlank(0, 0);
     }
+  } else if (ScoreEditActive) {
+    UpdateScoreEditDisplay(currentTime);
+  } else if (ScoreCommitFlashStart) {
+    UpdateScoreCommitFlash(currentTime);
   }
 
   return 1;
@@ -654,27 +669,7 @@ void OperatorMenus::HandleEnterButton(boolean doubleClick, boolean resetHeld, bo
       ParameterID = *CurrentAdjustmentByte;
       ParameterChanged = true;
       if (CurrentAdjustmentStorageByte) RPU_WriteByteToEEProm(CurrentAdjustmentStorageByte, curVal);
-/*
-      if (curState == MACHINE_STATE_ADJUST_SOUND_SELECTOR) {
-        Audio.StopAllAudio();
-        Audio.PlaySound(SOUND_EFFECT_SELF_TEST_AUDIO_OPTIONS_START + curVal, AUDIO_PLAY_TYPE_WAV_TRIGGER, 10);
-      } else if (curState == MACHINE_STATE_ADJUST_MUSIC_VOLUME) {
-        if (SoundSettingTimeout) Audio.StopAllAudio();
-        Audio.PlaySound(SOUND_EFFECT_BACKGROUND_SONG_1, AUDIO_PLAY_TYPE_WAV_TRIGGER, curVal);
-        Audio.SetMusicVolume(curVal);
-        SoundSettingTimeout = CurrentTime + 5000;
-      } else if (curState == MACHINE_STATE_ADJUST_SFX_VOLUME) {
-        if (SoundSettingTimeout) Audio.StopAllAudio();
-        Audio.PlaySound(SOUND_EFFECT_BONUS_COUNT, AUDIO_PLAY_TYPE_WAV_TRIGGER, curVal);
-        Audio.SetSoundFXVolume(curVal);
-        SoundSettingTimeout = CurrentTime + 5000;
-      } else if (curState == MACHINE_STATE_ADJUST_CALLOUTS_VOLUME) {
-        if (SoundSettingTimeout) Audio.StopAllAudio();
-        Audio.PlaySound(SOUND_EFFECT_VP_EXTRA_BALL, AUDIO_PLAY_TYPE_WAV_TRIGGER, curVal);
-        Audio.SetNotificationsVolume(curVal);
-        SoundSettingTimeout = CurrentTime + 3000;
-      }
-*/
+
     } else if (CurrentAdjustmentByte && AdjustmentType == OPERATOR_MENU_ADJ_TYPE_LIST) {
       byte valCount = 0;
       byte curVal = *CurrentAdjustmentByte;
@@ -695,36 +690,22 @@ void OperatorMenus::HandleEnterButton(boolean doubleClick, boolean resetHeld, bo
       ParameterID = newIndex;
       ParameterChanged = true;
       if (CurrentAdjustmentStorageByte) RPU_WriteByteToEEProm(CurrentAdjustmentStorageByte, AdjustmentValues[newIndex]);
-    } else if (CurrentAdjustmentUL && 
-                ( AdjustmentType == OPERATOR_MENU_ADJ_TYPE_SCORE_WITH_DEFAULT || AdjustmentType == OPERATOR_MENU_ADJ_TYPE_SCORE_NO_DEFAULT || 
-                  AdjustmentType == OPERATOR_MENU_ADJ_TYPE_SCORE ) ) {
-      unsigned long curVal = *CurrentAdjustmentUL;
-      unsigned long changeVal = 10000;
-      if (NumSpeedyChanges>6) changeVal = 25000;
 
-      if (speedyChange) {
-        if (RPU_GetUpDownSwitchState()) curVal += changeVal;
-        else if (curVal >= changeVal) curVal -= changeVal;
-        if (AdjustmentType == OPERATOR_MENU_ADJ_TYPE_SCORE_NO_DEFAULT && curVal == 0) curVal = 1000;
-        *CurrentAdjustmentUL = curVal;
-        ParameterChanged = true;
-        if (CurrentAdjustmentStorageByte) RPU_WriteULToEEProm(CurrentAdjustmentStorageByte, curVal);
-      } else if (resetHeld==false) {
-        if (RPU_GetUpDownSwitchState()) curVal += 1000;
-        else if (curVal >= 1000) curVal -= 1000;
-        if (AdjustmentType == OPERATOR_MENU_ADJ_TYPE_SCORE_NO_DEFAULT && curVal == 0) curVal = 1000;
-        *CurrentAdjustmentUL = curVal;
-        ParameterChanged = true;
-        if (CurrentAdjustmentStorageByte) RPU_WriteULToEEProm(CurrentAdjustmentStorageByte, curVal);
+    } else if (IsEditableScore()) {
+      if (!ScoreEditActive) {
+        StartScoreEdit();
+      } else {
+        IncrementScoreEditDigit();
       }
+      return;
     }
 
     ShowParameterValue();
   }
 
   (void)doubleClick;
+  (void)speedyChange;
 }
-
 
 
 void OperatorMenus::ReadCurrentSwitches() {
@@ -936,6 +917,138 @@ void OperatorMenus::StartTestMode(unsigned long currentTime) {
     EjectBalls = true;
   }
 
+}
+
+
+boolean OperatorMenus::IsEditableScore() {
+  return (CurrentAdjustmentUL != NULL &&
+          (AdjustmentType == OPERATOR_MENU_ADJ_TYPE_SCORE ||
+           AdjustmentType == OPERATOR_MENU_ADJ_TYPE_SCORE_WITH_DEFAULT ||
+           AdjustmentType == OPERATOR_MENU_ADJ_TYPE_SCORE_NO_DEFAULT));
+}
+
+
+void OperatorMenus::StartScoreEdit() {
+  ScoreEditActive = true;
+  ScoreEditDigit = 0;
+  ScoreCommitFlashStart = 0;
+
+  unsigned long val = *CurrentAdjustmentUL;
+  for (byte i = 0; i < SCORE_EDIT_MAX_DIGITS; i++) {
+    if (i == 0) {
+      // 1s digit is always 0 on pinball scores
+      ScoreEditDigits[i] = 0;
+      val /= 10;
+    } else if (val > 0) {
+      ScoreEditDigits[i] = val % 10;
+      val /= 10;
+    } else {
+      ScoreEditDigits[i] = SCORE_DIGIT_BLANK;
+    }
+  }
+}
+
+void OperatorMenus::IncrementScoreEditDigit() {
+  if (ScoreEditDigit == 0) return;
+
+  if (ScoreEditDigits[ScoreEditDigit] == SCORE_DIGIT_BLANK) {
+    ScoreEditDigits[ScoreEditDigit] = 0;
+  } else if (ScoreEditDigits[ScoreEditDigit] >= 9) {
+    ScoreEditDigits[ScoreEditDigit] = SCORE_DIGIT_BLANK;
+  } else {
+    ScoreEditDigits[ScoreEditDigit] += 1;
+  }
+}
+
+void OperatorMenus::DecrementScoreEditDigit() {
+  if (ScoreEditDigit == 0) return;
+
+  if (ScoreEditDigits[ScoreEditDigit] == SCORE_DIGIT_BLANK) {
+    ScoreEditDigits[ScoreEditDigit] = 9;
+  } else if (ScoreEditDigits[ScoreEditDigit] == 0) {
+    ScoreEditDigits[ScoreEditDigit] = SCORE_DIGIT_BLANK;
+  } else {
+    ScoreEditDigits[ScoreEditDigit] -= 1;
+  }
+}
+
+void OperatorMenus::CommitScoreEdit(unsigned long currentTime) {
+  unsigned long newScore = 0;
+  unsigned long placeValue = 1;
+  byte maxDigit = ScoreEditDigit;
+
+  if (ScoreEditDigits[ScoreEditDigit] != SCORE_DIGIT_BLANK) {
+    maxDigit = ScoreEditDigit + 1;
+  }
+
+  for (byte i = 0; i < maxDigit; i++) {
+    if (ScoreEditDigits[i] < 10) {
+      newScore += (unsigned long)ScoreEditDigits[i] * placeValue;
+    }
+    placeValue *= 10;
+  }
+
+  *CurrentAdjustmentUL = newScore;
+  ParameterChanged = true;
+  if (CurrentAdjustmentStorageByte) {
+    RPU_WriteULToEEProm(CurrentAdjustmentStorageByte, newScore);
+  }
+
+  ScoreEditActive = false;
+  ScoreCommitFlashStart = currentTime;
+}
+
+void OperatorMenus::UpdateScoreCommitFlash(unsigned long currentTime) {
+  unsigned long elapsed = currentTime - ScoreCommitFlashStart;
+  byte phase = elapsed / SCORE_COMMIT_FLASH_INTERVAL_MS;
+
+  if (phase >= (SCORE_COMMIT_FLASH_COUNT * 2)) {
+    ScoreCommitFlashStart = 0;
+    ShowParameterValue();
+  } else if ((phase % 2) == 0) {
+    RPU_SetDisplayBlank(0, 0);
+    RPU_SetDisplayBlank(1, 0);
+  } else {
+    ShowParameterValue();
+  }
+}
+
+
+void OperatorMenus::UpdateScoreEditDisplay(unsigned long currentTime) {
+  byte digitsPerDisplay = RPU_OS_NUM_DIGITS;
+  unsigned long val0 = 0;
+  unsigned long val1 = 0;
+  byte mask0 = 0;
+  byte mask1 = 0;
+  boolean flashOn = ((currentTime / 250) % 2) == 0;
+
+  unsigned long place1 = 1;
+  for (byte i = 0; i < digitsPerDisplay && i < SCORE_EDIT_MAX_DIGITS; i++) {
+    if (ScoreEditDigits[i] < 10) {
+      val1 += (unsigned long)ScoreEditDigits[i] * place1;
+      if (i != ScoreEditDigit || flashOn) {
+        mask1 |= (1 << (digitsPerDisplay - 1 - i));
+      }
+    }
+    place1 *= 10;
+  }
+
+  unsigned long place0 = 1;
+  for (byte i = digitsPerDisplay; i < SCORE_EDIT_MAX_DIGITS; i++) {
+    byte posInDisplay0 = i - digitsPerDisplay;
+    if (ScoreEditDigits[i] < 10) {
+      val0 += (unsigned long)ScoreEditDigits[i] * place0;
+      if (i != ScoreEditDigit || flashOn) {
+        mask0 |= (1 << (digitsPerDisplay - 1 - posInDisplay0));
+      }
+    }
+    place0 *= 10;
+  }
+
+  RPU_SetDisplay(0, val0, false);
+  RPU_SetDisplayBlank(0, mask0);
+  RPU_SetDisplay(1, val1, false);
+  RPU_SetDisplayBlank(1, mask1);
 }
 
 

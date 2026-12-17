@@ -624,6 +624,18 @@ byte SolenoidConvertDisplayNumberToTestStrength(byte displayNumber) {
 //
 ////////////////////////////////////////////////////////////////////////////
 
+// Reads a 6-digit BCD score from 5101 upper nibbles, MSD at topAddr down to LSD at (topAddr - 5)
+unsigned long ReadOriginalPlayer1Score(uint16_t topAddr) {
+  unsigned long score = 0;
+  for (int i = 0; i < 6; i++) {
+    byte digit = (RPU_SafeDataRead(topAddr - i) >> 4) & 0x0F;
+    if (digit > 9) digit = 0; // 0x0F is blank
+    score = (score * 10UL) + digit;
+  }
+  return score;
+}
+
+
 void setup() {
 
   if (DEBUG_MESSAGES) {
@@ -655,8 +667,12 @@ void setup() {
   if (RPU_GetDiagnosticsPin()) {
     if (DEBUG_MESSAGES) Serial.write("Diagnostics Requested\n");
 #ifdef RPU_INCLUDE_BOARD_DIAGNOSTICS
+
+#if (RPU_MPU_ARCHITECTURE==1)
     extern void RunBallyMPUDiagnostics();
     RunBallyMPUDiagnostics();
+#endif
+
 #else
     if (DEBUG_MESSAGES) Serial.write("Diagnostics Not Supported by Build -- Check RPU_Config.h\n");
 #endif
@@ -711,18 +727,35 @@ void setup() {
 #endif
 
     while (Audio.Update(millis()));
-    // Arduino should hang if original code is running
+
+    unsigned long lastScorePoll = 0;
+    const uint16_t P1_SCORE_TOP_ADDR = 0x0223; // This address is for first wave -100 boards
+
+    // Arduino stays in this loop while original code is running
     while (1) {
+      unsigned long now = millis();
+
+      if (now - lastScorePoll >= 1000) {
+        lastScorePoll = now;
+        unsigned long p1Score = ReadOriginalPlayer1Score(P1_SCORE_TOP_ADDR);
+        if (DEBUG_MESSAGES) {
+          Serial.print(F("P1 Score: "));
+          Serial.println(p1Score);
+        }
+      }
+
 #ifdef RPU_OS_USE_ACCESSORY_LAMP_BOARD
       // Send a periodic message to keep GI on
       if (GIInOriginal) {
-        if (millis() >  (ALBWatchdogResetLastSent + ALB_WATCHDOG_TIMER_DURATION/2)) {
+        if (now > (ALBWatchdogResetLastSent + ALB_WATCHDOG_TIMER_DURATION / 2)) {
           TopperALB.WatchdogTimerReset();
-          ALBWatchdogResetLastSent = millis();
+          ALBWatchdogResetLastSent = now;
         }
       }
 #endif
     }
+
+
   }
   QueueDIAGNotification(SOUND_EFFECT_DIAG_STARTING_NEW_CODE);
 

@@ -59,6 +59,13 @@ extern byte CPCSelection[3];
 #define OPERATOR_MENU_VALUE_UNUSED        0xFD
 #define OPERATOR_MENU_VALUE_OUT_OF_RANGE  0xFE
 
+#define SCORE_EDIT_MAX_DIGITS 9
+#define SCORE_DIGIT_BLANK     10
+
+#define ENTER_BUTTON_DEBOUNCE_MS        100
+#define SCORE_COMMIT_FLASH_INTERVAL_MS  100
+#define SCORE_COMMIT_FLASH_COUNT        3
+
 
 class OperatorMenus
 {
@@ -141,6 +148,12 @@ class OperatorMenus
     unsigned long NextSpeedyValueChange;
     unsigned long LastResetPress;
 
+    boolean ScoreEditActive;
+    byte ScoreEditDigit;
+    unsigned long LastEnterButtonSeenTime;
+    unsigned long ScoreCommitFlashStart;
+    byte ScoreEditDigits[SCORE_EDIT_MAX_DIGITS];
+
     void StartSubMenu(unsigned long currentTime);
     boolean AdvanceTopMenu(boolean moveForward);
     boolean AdvanceSubMenu(boolean moveForward, boolean loopMenu, unsigned long currentTime);
@@ -158,6 +171,15 @@ class OperatorMenus
     byte (*SoundTestCallback)(byte);
     byte (*DisplayTestCallback)(byte, byte, byte);
     unsigned short (*SolenoidIDLookupFunction)(byte);
+
+    boolean IsEditableScore();
+    void StartScoreEdit();
+    void CommitScoreEdit();
+    void UpdateScoreEditDisplay(unsigned long currentTime);
+    void IncrementScoreEditDigit();
+    void DecrementScoreEditDigit();
+    void CommitScoreEdit(unsigned long currentTime);
+    void UpdateScoreCommitFlash(unsigned long currentTime);
 };
 
 

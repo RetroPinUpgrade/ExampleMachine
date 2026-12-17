@@ -21,8 +21,8 @@
 
 #ifndef RPU_OS_H
 
-#define RPU_OS_MAJOR_VERSION  5
-#define RPU_OS_MINOR_VERSION  16
+#define RPU_OS_MAJOR_VERSION  6
+#define RPU_OS_MINOR_VERSION  1
 
 struct PlayfieldAndCabinetSwitch {
   byte switchNum;
@@ -213,9 +213,8 @@ void RPU_PlayW11Music(byte songNum);
 
 
 //   General Utility
-byte RPU_DataRead(int address);
-byte RPU_DataReadSlow(int address);
-void RPU_DataWrite(int address, byte data);
+byte RPU_SafeDataRead(int address);
+void RPU_SafeDataWrite(int address, byte data);
 boolean RPU_GetDiagnosticsPin();
 void RPU_Update(unsigned long currentTime);
 #if RPU_MPU_ARCHITECTURE>9
