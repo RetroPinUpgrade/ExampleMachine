@@ -124,6 +124,7 @@ volatile byte LampStates[RPU_NUM_LAMP_BANKS], LampDim1[RPU_NUM_LAMP_BANKS], Lamp
 volatile byte LampFlashPeriod[RPU_MAX_LAMPS];
 byte DimDivisor1 = 2;
 byte DimDivisor2 = 3;
+static boolean OriginalCPURunning = false;
 #if defined(RPU_OS_USE_LAMP_OVERLAYS)
 volatile boolean UseLampsOnOverlay = false;
 volatile boolean UseLampsOffOverlay = false;
@@ -3835,6 +3836,7 @@ unsigned long RPU_InitializeMPUArch1(unsigned long initOptions, byte creditReset
     // Let the 680X run
     pinMode(14, OUTPUT); // Halt
     digitalWrite(14, HIGH);
+    OriginalCPURunning = true;
     if (initOptions & RPU_CMD_INIT_AND_RETURN_EVEN_IF_ORIGINAL_CHOSEN) {
       retResult |= RPU_RET_ORIGINAL_CODE_REQUESTED;
       return retResult;
@@ -3942,6 +3944,7 @@ unsigned long RPU_InitializeMPUArch1(unsigned long initOptions, byte creditReset
     pinMode(RPU_RESET_PIN, OUTPUT);
     digitalWrite(RPU_RESET_PIN, 1);
 
+    OriginalCPURunning = true;
     retResult |= RPU_RET_ORIGINAL_CODE_REQUESTED;
     if (!(initOptions & RPU_CMD_INIT_AND_RETURN_EVEN_IF_ORIGINAL_CHOSEN)) while (1);
     else return retResult;
@@ -4473,6 +4476,7 @@ unsigned long RPU_InitializeMPUArch10(unsigned long initOptions, byte creditRese
     pinMode(RPU_RESET_PIN, OUTPUT);
     digitalWrite(RPU_RESET_PIN, 1);
 
+    OriginalCPURunning = true;
     if (initOptions & RPU_CMD_INIT_AND_RETURN_EVEN_IF_ORIGINAL_CHOSEN) {
       retResult |= RPU_RET_ORIGINAL_CODE_REQUESTED;
       return retResult;
@@ -5045,6 +5049,7 @@ unsigned long RPU_InitializeMPUArch10ThroughLISY(unsigned long initOptions, byte
   }
 
   if (bootToOriginal) {
+    OriginalCPURunning = true;
     if (initOptions & RPU_CMD_INIT_AND_RETURN_EVEN_IF_ORIGINAL_CHOSEN) {
       retResult |= RPU_RET_ORIGINAL_CODE_REQUESTED;
       return retResult;
@@ -5106,19 +5111,90 @@ boolean RPU_GetDiagnosticsPin() {
 }
 
 
+static void AcquireBusFromOriginalCPU() {
+#if (RPU_OS_HARDWARE_REV == 3)
+  // Assert /HALT and wait 20 PHI2 cycles for 6800 to finish current instruction
+  digitalWrite(14, LOW);
+  for (uint8_t i = 0; i < 20; i++) {
+    while (!(PINE & 0x20));
+    while ((PINE & 0x20));
+  }
+  pinMode(4, OUTPUT); // VMA
+  pinMode(5, OUTPUT); // R/W
+  for (byte count = 16; count < 32; count++) pinMode(count, OUTPUT);
+#elif (RPU_OS_HARDWARE_REV == 4) || (RPU_OS_HARDWARE_REV == 101) || (RPU_OS_HARDWARE_REV == 102)
+  // Assert /HALT (leave /RESET HIGH)
+  digitalWrite(RPU_HALT_PIN, LOW);
+
+  #if (RPU_OS_HARDWARE_REV == 101) || (RPU_OS_HARDWARE_REV == 102)
+    // Wait for Bus Available (BA) HIGH, with a ~200 us failsafe
+    uint8_t timeout = 200;
+    while (!digitalRead(RPU_BA_PIN) && timeout--) {
+      delayMicroseconds(1);
+    }
+  #else
+    // Rev 4 has no BA pin: wait 20 PHI2 cycles for 6800 to tri-state the bus
+    for (uint8_t i = 0; i < 20; i++) {
+      while (!(PING & 0x04));
+      while ((PING & 0x04));
+    }
+  #endif
+
+  // Tri-state 680X buffers and take ownership of control + address lines
+  digitalWrite(RPU_BUFFER_DISABLE, HIGH);
+  pinMode(RPU_VMA_PIN, OUTPUT);
+  pinMode(RPU_RW_PIN, OUTPUT);
+  RPU_SetAddressPinsDirection(RPU_PINS_OUTPUT);
+#endif
+}
+
+static void ReleaseBusToOriginalCPU() {
+#if (RPU_OS_HARDWARE_REV == 3)
+  // Return all bus and control pins to INPUT before releasing /HALT
+  pinMode(4, INPUT); // VMA
+  pinMode(5, INPUT); // R/W
+  for (byte count = 6; count < 13; count++) pinMode(count, INPUT);
+  pinMode(15, INPUT);
+  for (byte count = 16; count < 32; count++) pinMode(count, INPUT);
+  digitalWrite(14, HIGH);
+#elif (RPU_OS_HARDWARE_REV == 4) || (RPU_OS_HARDWARE_REV == 101) || (RPU_OS_HARDWARE_REV == 102)
+  // Return all bus and control pins to INPUT
+  pinMode(RPU_VMA_PIN, INPUT);
+  pinMode(RPU_RW_PIN, INPUT);
+  RPU_SetDataPinsDirection(RPU_PINS_INPUT);
+  RPU_SetAddressPinsDirection(RPU_PINS_INPUT);
+
+  // Re-enable 680X buffers and release /HALT
+  digitalWrite(RPU_BUFFER_DISABLE, LOW);
+  digitalWrite(RPU_HALT_PIN, HIGH);
+#endif
+}
+
+
 byte RPU_SafeDataRead(int address) {
   uint8_t oldSREG = SREG;
   cli();
+  if (OriginalCPURunning) {
+    AcquireBusFromOriginalCPU();
+  }
   byte val = RPU_DataReadSlow(address);
+  if (OriginalCPURunning) {
+    ReleaseBusToOriginalCPU();
+  }
   SREG = oldSREG;
   return val;
 }
 
-// Public interrupt-safe write wrapper
 void RPU_SafeDataWrite(int address, byte data) {
   uint8_t oldSREG = SREG;
   cli();
+  if (OriginalCPURunning) {
+    AcquireBusFromOriginalCPU();
+  }
   RPU_DataWrite(address, data);
+  if (OriginalCPURunning) {
+    ReleaseBusToOriginalCPU();
+  }
   SREG = oldSREG;
 }
 
