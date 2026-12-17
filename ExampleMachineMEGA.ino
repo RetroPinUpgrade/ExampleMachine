@@ -655,8 +655,12 @@ void setup() {
   if (RPU_GetDiagnosticsPin()) {
     if (DEBUG_MESSAGES) Serial.write("Diagnostics Requested\n");
 #ifdef RPU_INCLUDE_BOARD_DIAGNOSTICS
+
+#if (RPU_MPU_ARCHITECTURE==1)
     extern void RunBallyMPUDiagnostics();
     RunBallyMPUDiagnostics();
+#endif
+
 #else
     if (DEBUG_MESSAGES) Serial.write("Diagnostics Not Supported by Build -- Check RPU_Config.h\n");
 #endif

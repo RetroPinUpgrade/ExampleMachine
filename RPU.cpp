@@ -460,8 +460,7 @@ byte RPU_DataRead(int address) {
   return inputData;
 }
 
-
-// Rev 1 or 2 - Slow read for worst-case 650 ns 5101 CMOS RAM
+// Rev 1 or 2 - Adaptive read that samples just before PHI2 falling edge
 byte RPU_DataReadSlow(int address) {
 
   // Set data pins to input
@@ -477,11 +476,8 @@ byte RPU_DataReadSlow(int address) {
   // Set up address lines
   PORTC = (PORTC & 0xE0) | address;
 
-  // Prevent Timer0 ISR from delaying the sample past PHI2 falling edge
-  uint8_t oldSREG = SREG;
-  cli();
-
-  // Wait for a falling edge of the clock
+  // Wait until clock is high, then move on after falling edge
+  while (!(PIND & 0x10));
   while ((PIND & 0x10));
 
   // Pulse VMA over one clock cycle
@@ -495,23 +491,24 @@ byte RPU_DataReadSlow(int address) {
   // Wait for a falling edge of the clock
   while ((PIND & 0x10));
 
-  // Wait while clock is low (exits ~125-200 ns after PHI2 rising edge)
+  // Wait while clock is low
   while (!(PIND & 0x10));
 
-  // Delay ~562.5 ns (9 cycles at 16 MHz) so PIND/PINB sample at ~700-760 ns
-  __asm__ __volatile__(
-    "nop\n\t""nop\n\t""nop\n\t"
-    "nop\n\t""nop\n\t""nop\n\t"
-    "nop\n\t""nop\n\t""nop\n\t"
-  );
+  // Sample continuously while PHI2 is HIGH; commit only if PHI2 is still HIGH
+  byte sampleD = PIND;
+  byte sampleB = PINB;
+  while (true) {
+    byte d = PIND;
+    byte b = PINB;
+    if (!(PIND & 0x10)) break;
+    sampleD = d;
+    sampleB = b;
+  }
 
-  byte inputData = (PIND >> 5) | (PINB << 3);
+  byte inputData = (sampleD >> 5) | (sampleB << 3);
 
   // Set VMA OFF
   PORTC = PORTC & 0xDF;
-
-  // Restore interrupt state
-  SREG = oldSREG;
 
   // Set R/W to LOW
   PORTD = (PORTD & 0xF7);
@@ -521,6 +518,8 @@ byte RPU_DataReadSlow(int address) {
 
   return inputData;
 }
+
+
 
 #elif (RPU_OS_HARDWARE_REV==3)
 
@@ -660,7 +659,7 @@ byte RPU_DataRead(int address) {
   return inputData;
 }
 
-// Rev 3 - Slow read for worst-case 650 ns 5101 CMOS RAM
+// Rev 3 - Adaptive read that samples just before PHI2 falling edge
 byte RPU_DataReadSlow(int address) {
 
   // Set data pins to input
@@ -678,11 +677,7 @@ byte RPU_DataReadSlow(int address) {
   PORTA = ((address & 0x3FC0) >> 6); // A6-A13
   PORTC = (PORTC & 0x3F) | ((address & 0x4000) >> 7) | ((address & 0x8000) >> 9); // A14-A15
 
-  // Prevent Timer0 ISR from delaying the sample past PHI2 falling edge
-  uint8_t oldSREG = SREG;
-  cli();
-
-  // Wait until clock is high and then 
+  // Wait until clock is high and then
   // move on after falling edge
   while (!(PINE & 0x20));
   while ((PINE & 0x20));
@@ -698,26 +693,30 @@ byte RPU_DataReadSlow(int address) {
   // Wait for a falling edge of the clock
   while ((PINE & 0x20));
 
-  // Wait while clock is low (exits ~125-200 ns after PHI2 rising edge)
+  // Wait while clock is low
   while (!(PINE & 0x20));
 
-  // Delay ~562.5 ns (9 cycles at 16 MHz) so PINH/PINB/PINJ sample at ~700-760 ns
-  __asm__ __volatile__(
-    "nop\n\t""nop\n\t""nop\n\t"
-    "nop\n\t""nop\n\t""nop\n\t"
-    "nop\n\t""nop\n\t""nop\n\t"
-  );
+  // Sample continuously while PHI2 is HIGH; commit only if PHI2 is still HIGH
+  byte sampleH = PINH;
+  byte sampleB = PINB;
+  byte sampleJ = PINJ;
+  while (true) {
+    byte h = PINH;
+    byte b = PINB;
+    byte j = PINJ;
+    if (!(PINE & 0x20)) break;
+    sampleH = h;
+    sampleB = b;
+    sampleJ = j;
+  }
 
   byte inputData;
-  inputData = (PINH & 0x78) >> 3;
-  inputData |= (PINB & 0x70);
-  inputData |= PINJ << 7;
+  inputData = (sampleH & 0x78) >> 3;
+  inputData |= (sampleB & 0x70);
+  inputData |= sampleJ << 7;
 
   // Set VMA OFF
   PORTG = PORTG & 0xDF;
-
-  // Restore interrupt state
-  SREG = oldSREG;
 
   // Set R/W to LOW
   PORTE = (PORTE & 0xF7);
@@ -730,6 +729,7 @@ byte RPU_DataReadSlow(int address) {
 
   return inputData;
 }
+
 
 #elif (RPU_OS_HARDWARE_REV==4)
 
@@ -904,7 +904,7 @@ byte RPU_DataRead(int address) {
   return inputData;
 }
 
-// REVISION 4 HARDWARE - Slow read for worst-case 650 ns 5101 CMOS RAM
+// REVISION 4 HARDWARE - Adaptive read that samples just before PHI2 falling edge
 byte RPU_DataReadSlow(int address) {
 
   // Set data pins to input
@@ -917,10 +917,6 @@ byte RPU_DataReadSlow(int address) {
   // Set up address lines
   PORTF = (byte)(address & 0x00FF);
   PORTK = (byte)(address / 256);
-
-  // Prevent Timer0 ISR from delaying the PINA sample past PHI2 falling edge
-  uint8_t oldSREG = SREG;
-  cli();
 
   if (UsesM6800Processor) {
     // Wait for a falling edge of the clock
@@ -935,6 +931,8 @@ byte RPU_DataReadSlow(int address) {
   // Set VMA ON
   PORTG = PORTG | 0x02;
 
+  byte inputData;
+
   if (UsesM6800Processor) {
     // Wait while clock is low
     while (!(PING & 0x04));
@@ -942,15 +940,16 @@ byte RPU_DataReadSlow(int address) {
     // Wait for a falling edge of the clock
     while ((PING & 0x04));
 
-    // Wait while clock is low (exits ~125-200 ns after PHI2 rising edge)
+    // Wait while clock is low
     while (!(PING & 0x04));
 
-    // Delay ~562.5 ns (9 cycles at 16 MHz) so PINA samples at ~700-760 ns
-    __asm__ __volatile__(
-      "nop\n\t""nop\n\t""nop\n\t"
-      "nop\n\t""nop\n\t""nop\n\t"
-      "nop\n\t""nop\n\t""nop\n\t"
-    );
+    // Sample continuously while PHI2 is HIGH; commit only if PHI2 is still HIGH
+    inputData = PINA;
+    while (true) {
+      byte sample = PINA;
+      if (!(PING & 0x04)) break;
+      inputData = sample;
+    }
   } else {
     // Set clock high
     PORTG |= 0x04;
@@ -961,15 +960,12 @@ byte RPU_DataReadSlow(int address) {
     // Set clock high and hold for 1 us before sampling
     PORTG |= 0x04;
     delayMicroseconds(1);
-  }
 
-  byte inputData = PINA;
+    inputData = PINA;
+  }
 
   // Set VMA OFF
   PORTG = PORTG & 0xFD;
-
-  // Restore interrupt state
-  SREG = oldSREG;
 
   // Set R/W to LOW
   PORTE = (PORTE & 0xDF);
@@ -1353,7 +1349,7 @@ byte RPU_DataRead(int address) {
   return inputData;
 }
 
-// REVISION 101/102 HARDWARE - Slow read for worst-case 650 ns 5101 CMOS RAM
+// REVISION 101/102 HARDWARE - Adaptive read that samples just before PHI2 falling edge
 byte RPU_DataReadSlow(int address) {
 
   // Set data pins to input
@@ -1367,12 +1363,8 @@ byte RPU_DataReadSlow(int address) {
   PORTF = (byte)(address & 0x00FF);
   PORTK = (byte)(address / 256);
 
-  // Prevent Timer0 ISR from delaying the PINA sample past PHI2 falling edge
-  uint8_t oldSREG = SREG;
-  cli();
-
   if (UsesM6800Processor) {
-    // Wait until clock is high and then 
+    // Wait until clock is high and then
     // move on after falling edge
     while (!(PING & 0x04));
     while ((PING & 0x04));
@@ -1385,6 +1377,8 @@ byte RPU_DataReadSlow(int address) {
   // Set VMA ON
   PORTG = PORTG | 0x02;
 
+  byte inputData;
+
   if (UsesM6800Processor) {
     // Wait while clock is low
     while (!(PING & 0x04));
@@ -1392,15 +1386,16 @@ byte RPU_DataReadSlow(int address) {
     // Wait for a falling edge of the clock
     while ((PING & 0x04));
 
-    // Wait while clock is low (exits ~125-200 ns after PHI2 rising edge)
+    // Wait while clock is low
     while (!(PING & 0x04));
 
-    // Delay ~562.5 ns (9 cycles at 16 MHz) so PINA samples at ~700-760 ns
-    __asm__ __volatile__(
-      "nop\n\t""nop\n\t""nop\n\t"
-      "nop\n\t""nop\n\t""nop\n\t"
-      "nop\n\t""nop\n\t""nop\n\t"
-    );
+    // Sample continuously while PHI2 is HIGH; commit only if PHI2 is still HIGH
+    inputData = PINA;
+    while (true) {
+      byte sample = PINA;
+      if (!(PING & 0x04)) break;
+      inputData = sample;
+    }
   } else {
     // Set clock high
     PORTG |= 0x04;
@@ -1411,15 +1406,12 @@ byte RPU_DataReadSlow(int address) {
     // Set clock high and hold for 1 us before sampling
     PORTG |= 0x04;
     delayMicroseconds(1);
-  }
 
-  byte inputData = PINA;
+    inputData = PINA;
+  }
 
   // Set VMA OFF
   PORTG = PORTG & 0xFD;
-
-  // Restore interrupt state
-  SREG = oldSREG;
 
   // Set R/W to LOW
   PORTE = (PORTE & 0xDF);
@@ -1430,6 +1422,7 @@ byte RPU_DataReadSlow(int address) {
 
   return inputData;
 }
+
 
 #elif (RPU_OS_HARDWARE_REV==200)
 
@@ -1463,7 +1456,7 @@ void RPU_SetDataPinsDirection(boolean pinsOutput) {}
 void RPU_DataWrite(int address, byte data) {}
 // REVISION 200 HARDWARE
 byte RPU_DataRead(int address) { return 0; }
-
+byte RPU_DataReadSlow(int address) { return 0; }
 
 #else
 #error "RPU Hardware Definition Not Recognized"
@@ -5111,6 +5104,24 @@ boolean RPU_GetDiagnosticsPin() {
 
   return false;
 }
+
+
+byte RPU_SafeDataRead(int address) {
+  uint8_t oldSREG = SREG;
+  cli();
+  byte val = RPU_DataReadSlow(address);
+  SREG = oldSREG;
+  return val;
+}
+
+// Public interrupt-safe write wrapper
+void RPU_SafeDataWrite(int address, byte data) {
+  uint8_t oldSREG = SREG;
+  cli();
+  RPU_DataWrite(address, data);
+  SREG = oldSREG;
+}
+
 
 
 void RPU_Update(unsigned long currentTime) {

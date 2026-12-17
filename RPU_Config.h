@@ -75,7 +75,7 @@
 //#define RPU_BALLY_SIXTH_DISPLAY
 //#define RPU_SIMPLIFY_DISPLAY_FOR_7VOLUTION
 //#define RPU_OS_USE_ACCESSORY_LAMP_BOARD 
-#define RPU_INCLUDE_BOARD_DIAGNOSTICS
+//#define RPU_INCLUDE_BOARD_DIAGNOSTICS
 
 // For Bally/Stern MPUs, using multiplexed lines
 // allows for sending 7 digits without updating 
